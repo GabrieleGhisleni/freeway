@@ -4,7 +4,9 @@ use crate::config::{Kind, ModelOverride, ProviderConfig, Settings};
 use crate::normalize;
 use crate::scores::ScoreBook;
 use crate::util::fnmatch;
+use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
@@ -50,7 +52,11 @@ fn wanted(p: &ProviderConfig, raw_id: &str) -> bool {
         return false;
     }
     let lower = raw_id.to_lowercase();
-    !p.exclude.iter().map(String::as_str).chain(NON_CHAT.iter().copied()).any(|g| fnmatch(&lower, g))
+    !p.exclude
+        .iter()
+        .map(String::as_str)
+        .chain(NON_CHAT.iter().copied())
+        .any(|g| fnmatch(&lower, g))
 }
 
 fn is_zero(v: &Value) -> bool {
@@ -62,7 +68,9 @@ fn is_zero(v: &Value) -> bool {
 }
 
 fn strings(v: &Value) -> Vec<&str> {
-    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
 }
 
 pub fn parse_openrouter(p: &ProviderConfig, payload: &Value) -> Vec<Endpoint> {
@@ -126,7 +134,9 @@ pub fn parse_opencode(p: &ProviderConfig, payload: &Value) -> Vec<Endpoint> {
 pub fn parse_openai(p: &ProviderConfig, payload: &Value) -> Vec<Endpoint> {
     let mut out = Vec::new();
     for m in payload["data"].as_array().into_iter().flatten() {
-        let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
         if m["active"].as_bool() == Some(false) {
             continue;
         }
@@ -149,7 +159,11 @@ pub fn parse_openai(p: &ProviderConfig, payload: &Value) -> Vec<Endpoint> {
 pub const ZAI_PRICING_URL: &str = "https://docs.z.ai/guides/overview/pricing.md";
 
 fn cells(line: &str) -> Vec<String> {
-    line.trim().trim_matches('|').split('|').map(|c| c.trim().replace(['\\', '*'], "")).collect()
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|c| c.trim().replace(['\\', '*'], ""))
+        .collect()
 }
 
 /// Z.ai lists neither prices nor its free models in /models (the free `-flash` ones are
@@ -266,7 +280,11 @@ pub fn reconcile(endpoints: Vec<Arc<Endpoint>>, settings: &Settings, scores: Opt
             .find_map(|k| forced_name.get(k).cloned())
             .or_else(|| all_keys.iter().min_by_key(|k| (k.len(), (*k).clone())).cloned());
         let Some(name) = name else { continue };
-        if all_keys.iter().chain(std::iter::once(&name)).any(|k| settings.exclude.iter().any(|g| fnmatch(k, g))) {
+        if all_keys
+            .iter()
+            .chain(std::iter::once(&name))
+            .any(|k| settings.exclude.iter().any(|g| fnmatch(k, g)))
+        {
             continue;
         }
         let ov = all_keys.iter().find_map(|k| overrides.get(k).copied());
@@ -289,7 +307,16 @@ pub fn reconcile(endpoints: Vec<Arc<Endpoint>>, settings: &Settings, scores: Opt
         eps.sort_by(|a, b| (a.priority, &a.provider, &a.raw_id).cmp(&(b.priority, &b.provider, &b.raw_id)));
         let mut keys = all_keys;
         keys.insert(normalize::key(&name));
-        models.insert(name.clone(), Model { name, keys, score, tier, endpoints: eps });
+        models.insert(
+            name.clone(),
+            Model {
+                name,
+                keys,
+                score,
+                tier,
+                endpoints: eps,
+            },
+        );
     }
     models
 }
@@ -302,6 +329,7 @@ struct State {
     errors: BTreeMap<String, String>,
     skipped: BTreeMap<String, String>,
     active: Vec<String>,
+    initialized: bool,
 }
 
 pub struct Catalog {
@@ -326,6 +354,12 @@ pub struct ProviderStatus {
     pub active: Vec<String>,
     pub skipped: BTreeMap<String, String>,
     pub errors: BTreeMap<String, String>,
+}
+
+pub enum Readiness {
+    Starting,
+    Ready,
+    Unavailable,
 }
 
 impl Catalog {
@@ -377,7 +411,15 @@ impl Catalog {
         } else if p.kind == Kind::Zai {
             // A public docs page: the API key must not be sent to it.
             let url = p.models_url.clone().unwrap_or_else(|| ZAI_PRICING_URL.to_string());
-            let resp = self.client.get(&url).timeout(Duration::from_secs(20)).send().await.map_err(|e| format!("request failed: {e}"))?.error_for_status().map_err(|e| e.to_string())?;
+            let resp = self
+                .client
+                .get(&url)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .error_for_status()
+                .map_err(|e| e.to_string())?;
             let text = resp.text().await.map_err(|e| format!("bad body: {e}"))?;
             let eps = parse_zai(p, &text);
             if eps.is_empty() {
@@ -386,7 +428,10 @@ impl Catalog {
             }
             eps
         } else {
-            let url = p.models_url.clone().unwrap_or_else(|| format!("{}/models", p.base_url.trim_end_matches('/')));
+            let url = p
+                .models_url
+                .clone()
+                .unwrap_or_else(|| format!("{}/models", p.base_url.trim_end_matches('/')));
             let mut req = self.client.get(&url).timeout(Duration::from_secs(20));
             if let Some(key) = p.api_key() {
                 req = req.bearer_auth(key);
@@ -394,7 +439,12 @@ impl Catalog {
             for (k, v) in &p.headers {
                 req = req.header(k, v);
             }
-            let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?.error_for_status().map_err(|e| e.to_string())?;
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?
+                .error_for_status()
+                .map_err(|e| e.to_string())?;
             let payload: Value = resp.json().await.map_err(|e| format!("bad JSON: {e}"))?;
             match p.kind {
                 Kind::Openrouter => parse_openrouter(p, &payload),
@@ -411,7 +461,11 @@ impl Catalog {
     /// chat model). `None`: inconclusive (rate limit, 5xx, timeout, network), so ask again soon.
     async fn probe_one(&self, p: &ProviderConfig, ep: &Endpoint) -> Option<bool> {
         let body = serde_json::json!({ "model": ep.raw_id, "max_tokens": 1, "messages": [{ "role": "user", "content": "hi" }] });
-        let mut req = self.client.post(format!("{}/chat/completions", p.base_url.trim_end_matches('/'))).timeout(PROBE_TIMEOUT).json(&body);
+        let mut req = self
+            .client
+            .post(format!("{}/chat/completions", p.base_url.trim_end_matches('/')))
+            .timeout(PROBE_TIMEOUT)
+            .json(&body);
         if let Some(key) = p.api_key() {
             req = req.bearer_auth(key);
         }
@@ -432,10 +486,10 @@ impl Catalog {
     async fn verdict(&self, p: &ProviderConfig, ep: &Endpoint, gate: &tokio::sync::Semaphore) -> bool {
         let key = (p.name.clone(), ep.raw_id.clone());
         let known = self.probes.lock().unwrap().get(&key).copied();
-        if let Some((ok, until)) = known {
-            if Instant::now() < until {
-                return ok;
-            }
+        if let Some((ok, until)) = known
+            && Instant::now() < until
+        {
+            return ok;
         }
         let answer = {
             let _permit = gate.acquire().await.expect("semaphore is never closed");
@@ -463,51 +517,104 @@ impl Catalog {
 
     pub async fn refresh(&self) {
         let _guard = self.refresh_lock.lock().await;
-        if let Some(book) = &self.scores {
-            book.ensure_fresh().await;
-        }
-        let (providers, skipped) = self.classify_providers();
-        let results = join_all(providers.iter().map(|p| self.discover(p))).await;
+        tokio::join!(self.refresh_providers(), async {
+            if let Some(book) = &self.scores {
+                let previous = book.fetched_at();
+                book.ensure_fresh().await;
+                if book.fetched_at() != previous {
+                    self.rebuild_models();
+                }
+            }
+        });
+    }
 
-        let previous = self.state.read().unwrap().by_provider.clone();
-        let mut errors = BTreeMap::new();
-        let mut by_provider: HashMap<String, Vec<Arc<Endpoint>>> = HashMap::new();
-        for (p, res) in providers.iter().zip(results) {
-            match res {
-                Ok(eps) => {
-                    by_provider.insert(p.name.clone(), eps.into_iter().map(Arc::new).collect());
+    async fn refresh_providers(&self) {
+        let (providers, skipped) = self.classify_providers();
+        let removed = {
+            let mut st = self.state.write().unwrap();
+            let before = st.by_provider.len();
+            st.by_provider.retain(|name, _| !skipped.contains_key(name));
+            st.errors.retain(|name, _| !skipped.contains_key(name));
+            st.skipped = skipped;
+            st.active = providers.iter().map(|p| p.name.clone()).collect();
+            st.by_provider.len() != before
+        };
+        if removed {
+            self.rebuild_models();
+        }
+
+        let mut pending: FuturesUnordered<_> = providers
+            .iter()
+            .map(|&provider| async move { (provider, self.discover(provider).await) })
+            .collect();
+        while let Some((provider, result)) = pending.next().await {
+            match result {
+                Ok(endpoints) => {
+                    {
+                        let mut st = self.state.write().unwrap();
+                        st.errors.remove(&provider.name);
+                        st.by_provider
+                            .insert(provider.name.clone(), endpoints.into_iter().map(Arc::new).collect());
+                    }
+                    self.rebuild_models();
                 }
                 Err(e) => {
-                    tracing::warn!("discovery failed for {}: {e} (keeping previous list)", p.name);
-                    errors.insert(p.name.clone(), e);
-                    by_provider.insert(p.name.clone(), previous.get(&p.name).cloned().unwrap_or_default());
+                    tracing::warn!("discovery failed for {}: {e} (keeping previous list)", provider.name);
+                    self.state.write().unwrap().errors.insert(provider.name.clone(), e);
                 }
             }
         }
-        let all: Vec<Arc<Endpoint>> = by_provider.values().flatten().cloned().collect();
-        let models: BTreeMap<String, Arc<Model>> =
-            reconcile(all, &self.settings, self.scores.as_deref()).into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-        let by_key: HashMap<String, String> =
-            models.values().flat_map(|m| m.keys.iter().map(|k| (k.clone(), m.name.clone()))).collect();
-
-        let mut counts: Vec<String> = by_provider.iter().map(|(n, e)| format!("{n}={}", e.len())).collect();
-        counts.sort();
-        tracing::info!("catalog: {} models from {} providers ({})", models.len(), providers.len(), counts.join(", "));
-
         let mut st = self.state.write().unwrap();
-        *st = State {
-            models,
-            by_key,
-            by_provider,
-            errors,
-            skipped,
-            active: providers.iter().map(|p| p.name.clone()).collect(),
+        st.initialized = true;
+        let mut counts: Vec<String> = st
+            .active
+            .iter()
+            .map(|p| format!("{p}={}", st.by_provider.get(p).map_or(0, Vec::len)))
+            .collect();
+        counts.sort();
+        tracing::info!(
+            "catalog: {} models from {} providers ({})",
+            st.models.len(),
+            st.active.len(),
+            counts.join(", ")
+        );
+    }
+
+    fn rebuild_models(&self) {
+        let all: Vec<Arc<Endpoint>> = self.state.read().unwrap().by_provider.values().flatten().cloned().collect();
+        let models: BTreeMap<String, Arc<Model>> = reconcile(all, &self.settings, self.scores.as_deref())
+            .into_iter()
+            .map(|(k, v)| (k, Arc::new(v)))
+            .collect();
+        let by_key = models
+            .values()
+            .flat_map(|m| m.keys.iter().map(|k| (k.clone(), m.name.clone())))
+            .collect();
+        let mut st = self.state.write().unwrap();
+        st.models = models;
+        st.by_key = by_key;
+    }
+
+    pub fn readiness(&self) -> (Readiness, usize) {
+        let st = self.state.read().unwrap();
+        let models = st.models.len();
+        let status = if models > 0 || (st.initialized && st.active.is_empty()) {
+            Readiness::Ready
+        } else if st.initialized {
+            Readiness::Unavailable
+        } else {
+            Readiness::Starting
         };
+        (status, models)
     }
 
     pub fn provider_status(&self) -> ProviderStatus {
         let st = self.state.read().unwrap();
-        ProviderStatus { active: st.active.clone(), skipped: st.skipped.clone(), errors: st.errors.clone() }
+        ProviderStatus {
+            active: st.active.clone(),
+            skipped: st.skipped.clone(),
+            errors: st.errors.clone(),
+        }
     }
 
     pub fn find_model(&self, requested: &str) -> Option<Arc<Model>> {
@@ -521,16 +628,24 @@ impl Catalog {
     /// Match `<provider>/<provider model id>` exactly.
     pub fn find_endpoint(&self, requested: &str) -> Option<(Arc<Model>, Arc<Endpoint>)> {
         let st = self.state.read().unwrap();
-        st.models
-            .values()
-            .find_map(|m| m.endpoints.iter().find(|e| e.reference() == requested).map(|e| (m.clone(), e.clone())))
+        st.models.values().find_map(|m| {
+            m.endpoints
+                .iter()
+                .find(|e| e.reference() == requested)
+                .map(|e| (m.clone(), e.clone()))
+        })
     }
 
     /// Models of a tier, best score first.
     pub fn in_tier(&self, tier: &str) -> Vec<Arc<Model>> {
         let st = self.state.read().unwrap();
         let mut found: Vec<Arc<Model>> = st.models.values().filter(|m| m.tier.as_deref() == Some(tier)).cloned().collect();
-        found.sort_by(|a, b| b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)).then_with(|| a.name.cmp(&b.name)));
+        found.sort_by(|a, b| {
+            b.score
+                .unwrap_or(0.0)
+                .total_cmp(&a.score.unwrap_or(0.0))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         found
     }
 
@@ -543,7 +658,12 @@ impl Catalog {
     pub fn all_models(&self) -> Vec<Arc<Model>> {
         let st = self.state.read().unwrap();
         let mut all: Vec<Arc<Model>> = st.models.values().cloned().collect();
-        all.sort_by(|a, b| b.score.unwrap_or(-1.0).total_cmp(&a.score.unwrap_or(-1.0)).then_with(|| a.name.cmp(&b.name)));
+        all.sort_by(|a, b| {
+            b.score
+                .unwrap_or(-1.0)
+                .total_cmp(&a.score.unwrap_or(-1.0))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         all
     }
 }
@@ -555,7 +675,10 @@ mod tests {
     use serde_json::json;
 
     fn provider(kind: &str) -> ProviderConfig {
-        serde_yaml::from_str(&format!("{{ name: p, kind: {kind}, base_url: 'https://p.test/v1', api_key_env: K }}")).unwrap()
+        serde_yaml::from_str(&format!(
+            "{{ name: p, kind: {kind}, base_url: 'https://p.test/v1', api_key_env: K }}"
+        ))
+        .unwrap()
     }
 
     fn settings(extra: &str) -> Settings {
@@ -579,7 +702,13 @@ mod tests {
     }
 
     fn book(rows: &[(&str, f64)]) -> ScoreBook {
-        let b = ScoreBook::new(ScoresConfig { cache_file: "/nonexistent/none.json".into(), ..Default::default() }, crate::http::build_client(10.0));
+        let b = ScoreBook::new(
+            ScoresConfig {
+                cache_file: "/nonexistent/none.json".into(),
+                ..Default::default()
+            },
+            crate::http::build_client(10.0),
+        );
         b.set_table(rows.iter().map(|(k, v)| (normalize::family_key(k), *v)).collect());
         b
     }
@@ -622,15 +751,40 @@ mod tests {
         let eps = parse_zai(&provider("zai"), ZAI_PRICING);
         let got: Vec<_> = eps.iter().map(|e| (e.raw_id.as_str(), e.vision)).collect();
         // GLM-Image is a per-image price, not a chat model; "Limited-time Free" is only cache storage.
-        assert_eq!(got, [("glm-4.7-flash", Some(false)), ("glm-4.5-flash", Some(false)), ("glm-4.6v-flash", Some(true))]);
+        assert_eq!(
+            got,
+            [
+                ("glm-4.7-flash", Some(false)),
+                ("glm-4.5-flash", Some(false)),
+                ("glm-4.6v-flash", Some(true))
+            ]
+        );
         assert!(parse_zai(&provider("zai"), "<html>moved</html>").is_empty());
     }
 
     #[test]
     fn google_prefix_is_stripped_from_upstream_id() {
-        let [e] = parse_openai(&provider("openai"), &json!({ "data": [{ "id": "models/gemini-3.8-flash" }] })).try_into().unwrap();
+        let [e] = parse_openai(&provider("openai"), &json!({ "data": [{ "id": "models/gemini-3.8-flash" }] }))
+            .try_into()
+            .unwrap();
         assert_eq!(e.raw_id, "gemini-3.8-flash");
         assert_eq!(e.keys, BTreeSet::from(["gemini-3.8-flash".to_string()]));
+    }
+
+    #[test]
+    fn google_config_filters_out_genie_4() {
+        let settings = Settings::from_yaml(include_str!("../../config.yaml")).unwrap();
+        let google = settings.providers.iter().find(|p| p.name == "google").unwrap();
+        let endpoints = parse_openai(
+            google,
+            &json!({ "data": [{ "id": "models/genie-4" }, { "id": "models/gemini-3.8-flash" }] }),
+        );
+        let kept: Vec<_> = endpoints
+            .iter()
+            .filter(|e| wanted(google, &e.raw_id))
+            .map(|e| e.raw_id.as_str())
+            .collect();
+        assert_eq!(kept, ["gemini-3.8-flash"]);
     }
 
     #[test]
@@ -654,7 +808,10 @@ mod tests {
                     "api": { "chat-completions": { "base_url": "https://oc.test/inference/v1" } },
                     "capabilities": { "tools": { "supported": true } }, "modalities": { "input": ["text"] } })
         };
-        let eps = parse_opencode(&provider("opencode"), &json!({ "data": [free("m-free", 0.0), free("m-paid", 2.0)] }));
+        let eps = parse_opencode(
+            &provider("opencode"),
+            &json!({ "data": [free("m-free", 0.0), free("m-paid", 2.0)] }),
+        );
         assert_eq!(eps.len(), 1);
         assert_eq!(eps[0].base_url, "https://oc.test/inference/v1");
         assert_eq!((eps[0].tools, eps[0].vision), (Some(true), Some(false)));
@@ -669,7 +826,11 @@ mod tests {
 
     #[test]
     fn aliases_join_names_the_heuristic_cannot() {
-        let models = reconcile(vec![ep("alpha-1"), ep("beta-one")], &settings("aliases:\n  alpha-1: [beta-one]\n"), None);
+        let models = reconcile(
+            vec![ep("alpha-1"), ep("beta-one")],
+            &settings("aliases:\n  alpha-1: [beta-one]\n"),
+            None,
+        );
         assert_eq!(models.len(), 1);
         assert_eq!(models["alpha-1"].endpoints.len(), 2);
     }
@@ -678,7 +839,10 @@ mod tests {
     fn unrated_models_belong_to_no_tier() {
         let b = book(&[("known-model", 35.0)]);
         let models = reconcile(vec![ep("known-model:free"), ep("mystery-model")], &settings(""), Some(&b));
-        assert_eq!((models["known-model"].tier.as_deref(), models["known-model"].score), (Some("smart"), Some(35.0)));
+        assert_eq!(
+            (models["known-model"].tier.as_deref(), models["known-model"].score),
+            (Some("smart"), Some(35.0))
+        );
         assert_eq!((models["mystery-model"].tier.clone(), models["mystery-model"].score), (None, None));
     }
 

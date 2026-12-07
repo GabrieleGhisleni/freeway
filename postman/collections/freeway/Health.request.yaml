@@ -1,10 +1,8 @@
 $kind: http-request
-description: Risponde {"status":"ok"} se il token è valido.
+description: "Endpoint pubblico. Il JSON contiene status e models. HTTP 200 quando il servizio è pronto, 503 durante il caricamento o se il catalogo resta vuoto con provider attivi."
 url: "{{baseUrl}}/health"
 method: GET
 auth:
-  type: bearer
-  credentials:
-    token: "{{token}}"
+  type: noauth
 settings: {}
 order: 1000

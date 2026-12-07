@@ -3,19 +3,30 @@
 # systemd `Restart=always` only reacts when the process EXITS. A hung process, or a tunnel that lost its
 # edge connection, stays "active (running)" forever. This probes both and restarts what does not answer.
 #
-#   freeway   : local /health must answer 200 or 401 (401 = up, no token sent)  -> restart freeway
-#   cloudflared: the public URL must answer 200/401 while freeway is fine         -> restart cloudflared
+#   freeway    : restart if local /health stops answering
+#   cloudflared: restart if public /health fails while local /health answers
 #
 # A service is restarted only after FAILS consecutive failed probes, so a short blip does nothing.
 set -uo pipefail
 
-PUBLIC_URL="${FREEWAY_PUBLIC_URL:-https://freeway.gabrieleghisleni.dev}"
+PUBLIC_URL="${FREEWAY_PUBLIC_URL:-https://freeway.gabrieleghisleni.dev/health}"
 LOCAL_URL="${FREEWAY_LOCAL_URL:-http://127.0.0.1:4100/health}"
 FAILS="${FREEWAY_WATCHDOG_FAILS:-3}"
 STATE=/run/freeway-watchdog
 mkdir -p "$STATE"
 
-up() { [[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$1")" =~ ^(200|401)$ ]]; }
+up() {
+  local reply body
+  reply=$(curl -s -m 5 -w '\n%{http_code}' "$1") || return 1
+  case "${reply##*$'\n'}" in
+    200|401) return 0 ;;  # 401 is the health response of older authenticated releases
+    503)
+      body=${reply%$'\n'*}
+      [[ "$body" == '{"status":"starting","models":0}' || "$body" == '{"status":"unavailable","models":0}' ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
 
 # bump <name> <ok|fail>: returns 0 when the failure streak just reached FAILS
 bump() {

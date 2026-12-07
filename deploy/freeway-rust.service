@@ -1,7 +1,7 @@
 # systemd unit for the Raspberry Pi (Rust binary). The binary comes from deploy/deploy.sh (cross-compiled on the PC).
 # Install:  sudo cp deploy/freeway-rust.service /etc/systemd/system/freeway.service
 #           sudo systemctl daemon-reload && sudo systemctl enable --now freeway
-# Edit User and the two paths below if the project does not live in /home/pi/freeway.
+# Adjust User and the paths below for installations outside /home/ggabry/freeway.
 
 [Unit]
 Description=freeway (OpenAI-compatible router over free LLM providers)
@@ -10,14 +10,15 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=pi
-WorkingDirectory=/home/pi/freeway
-# Keys and tokens are read from /home/pi/freeway/.env (loaded by the app itself).
+User=ggabry
+WorkingDirectory=/home/ggabry/freeway
+# The app reads keys and tokens from the .env in its working directory.
 # Listens on 127.0.0.1 only: a Cloudflare Tunnel (cloudflared) or another proxy on this machine exposes it.
 # Use 0.0.0.0 only on a trusted LAN or VPN (Tailscale).
-ExecStart=/home/pi/freeway/freeway --host 127.0.0.1 --port 4100
+ExecStart=/home/ggabry/freeway/freeway --host 127.0.0.1 --port 4100
 Restart=always
 RestartSec=5
+RestartPreventExitStatus=78
 
 # Memory cap (not measured, generous for a single static binary); it keeps a runaway from taking the whole board down.
 MemoryMax=150M
@@ -27,7 +28,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=/home/pi/freeway/data
+ReadWritePaths=/home/ggabry/freeway/data
 
 [Install]
 WantedBy=multi-user.target

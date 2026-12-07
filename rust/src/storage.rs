@@ -9,16 +9,23 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Identity(pub String, pub String);
 
-pub fn named_tokens() -> BTreeMap<String, String> {
-    let raw = std::env::var("ROUTER_NAMED_TOKENS").unwrap_or_default();
-    parse_named_tokens(if raw.is_empty() { "{}" } else { &raw })
-        .expect("ROUTER_NAMED_TOKENS must be a JSON object of unique non-empty name: token pairs")
+pub fn named_tokens() -> Result<BTreeMap<String, String>, &'static str> {
+    const INVALID: &str = "ROUTER_NAMED_TOKENS must be a JSON object of non-empty names and unique non-empty tokens";
+    match std::env::var("ROUTER_NAMED_TOKENS") {
+        Ok(raw) if raw.is_empty() => Ok(BTreeMap::new()),
+        Ok(raw) => parse_named_tokens(&raw).map_err(|_| INVALID),
+        Err(std::env::VarError::NotPresent) => Ok(BTreeMap::new()),
+        Err(_) => Err(INVALID),
+    }
 }
 
 pub fn parse_named_tokens(raw: &str) -> Result<BTreeMap<String, String>, &'static str> {
     let names: BTreeMap<String, String> = serde_json::from_str(raw).map_err(|_| "invalid named tokens")?;
     let mut tokens = std::collections::BTreeSet::new();
-    if names.iter().any(|(n, t)| n.trim().is_empty() || t.trim().is_empty() || !tokens.insert(t)) {
+    if names
+        .iter()
+        .any(|(n, t)| n.trim().is_empty() || t.trim().is_empty() || !tokens.insert(t))
+    {
         return Err("invalid named tokens");
     }
     Ok(names)
@@ -30,7 +37,11 @@ pub fn identity(token: &str, names: &BTreeMap<String, String>) -> Identity {
     }
     Identity(
         format!("{:x}", Sha256::digest(token.as_bytes())),
-        names.iter().find(|(_, t)| t.as_str() == token).map(|(n, _)| n.clone()).unwrap_or_else(|| "unnamed".into()),
+        names
+            .iter()
+            .find(|(_, t)| t.as_str() == token)
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| "unnamed".into()),
     )
 }
 
@@ -53,7 +64,9 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         for key in keys {
-            tx.execute("INSERT INTO access_keys VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name", params![key.0, key.1],
+            tx.execute(
+                "INSERT INTO access_keys VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                params![key.0, key.1],
             )?;
         }
         tx.commit()
@@ -66,14 +79,21 @@ impl Store {
         let tx = db.transaction()?;
         for event in events {
             let count = |name: &str| event.usage[name].as_i64().filter(|v| *v >= 0);
-        tx.execute(
-            "INSERT INTO access_keys VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name",
-            params![event.key.0, event.key.1],
-        )?;
-        tx.execute(
-            "INSERT INTO usage_events(key_id,provider,model,prompt_tokens,completion_tokens,completed) VALUES (?,?,?,?,?,?)",
-            params![event.key.0, event.provider, event.model, count("prompt_tokens"), count("completion_tokens"), event.completed],
-        )?;
+            tx.execute(
+                "INSERT INTO access_keys VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                params![event.key.0, event.key.1],
+            )?;
+            tx.execute(
+                "INSERT INTO usage_events(key_id,provider,model,prompt_tokens,completion_tokens,completed) VALUES (?,?,?,?,?,?)",
+                params![
+                    event.key.0,
+                    event.provider,
+                    event.model,
+                    count("prompt_tokens"),
+                    count("completion_tokens"),
+                    event.completed
+                ],
+            )?;
         }
         tx.commit()
     }
@@ -271,7 +291,7 @@ impl Drop for StreamAccounting {
             event.completed = self.parser.done && !self.parser.failed;
             if let Some(ticket) = self.ticket.take() {
                 ticket.record(event);
-                }
+            }
         }
     }
 }
@@ -428,7 +448,15 @@ mod tests {
     async fn writer_retains_capacity_until_commit_and_flushes() {
         let store = Arc::new(Store::open(":memory:").unwrap());
         let writer = UsageWriter::with_capacity(store.clone(), 2);
-        let lock = store.0.lock().unwrap();
+        let (locked, wait_for_lock) = tokio::sync::oneshot::channel();
+        let (unlock, wait_for_unlock) = tokio::sync::oneshot::channel();
+        let blocked_store = store.clone();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _guard = blocked_store.0.lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = wait_for_unlock.blocking_recv();
+        });
+        wait_for_lock.await.unwrap();
         for _ in 0..2 {
             writer.reserve().await.record(Event {
                 key: Identity("k".into(), "n".into()),
@@ -438,8 +466,13 @@ mod tests {
                 completed: true,
             });
         }
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writer.reserve()).await.is_err());
-        drop(lock);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), writer.reserve())
+                .await
+                .is_err()
+        );
+        unlock.send(()).unwrap();
+        blocker.await.unwrap();
         writer.flush().await;
         let data = store.summary().unwrap();
         assert_eq!(data["data"][0]["requests"], 2);

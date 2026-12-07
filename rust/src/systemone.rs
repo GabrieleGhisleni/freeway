@@ -53,31 +53,51 @@ fn parse_question(id: &str, q: &Value) -> Result<Question, String> {
             if criteria.is_some_and(|c| !c.is_object()) {
                 return Err(at("noul `criteria` must be an object with `true` and `false`"));
             }
-            Kind::Noul { yes: side("true"), no: side("false") }
+            Kind::Noul {
+                yes: side("true"),
+                no: side("false"),
+            }
         }
         Some("choice") => {
-            let map = criteria.and_then(Value::as_object).ok_or_else(|| at("choice needs `criteria`: a map of option -> description"))?;
+            let map = criteria
+                .and_then(Value::as_object)
+                .ok_or_else(|| at("choice needs `criteria`: a map of option -> description"))?;
             if map.len() < 2 || map.len() > MAX_OPTIONS {
                 return Err(at(&format!("choice needs between 2 and {MAX_OPTIONS} options")));
             }
-            Kind::Choice { options: map.iter().map(|(k, v)| (k.clone(), render(v))).collect() }
+            Kind::Choice {
+                options: map.iter().map(|(k, v)| (k.clone(), render(v))).collect(),
+            }
         }
         Some("score") => {
-            let list = criteria.and_then(Value::as_array).ok_or_else(|| at("score needs `criteria`: an ordered array of level descriptions"))?;
+            let list = criteria
+                .and_then(Value::as_array)
+                .ok_or_else(|| at("score needs `criteria`: an ordered array of level descriptions"))?;
             if list.len() < 2 || list.len() > MAX_LEVELS {
                 return Err(at(&format!("score needs between 2 and {MAX_LEVELS} levels")));
             }
-            Kind::Score { levels: list.iter().map(render).collect() }
+            Kind::Score {
+                levels: list.iter().map(render).collect(),
+            }
         }
         Some("box") => return Err(at("`box` questions are not supported by this server")),
         _ => return Err(at("`type` must be noul, choice or score")),
     };
-    Ok(Question { id: id.to_string(), instructions, kind })
+    Ok(Question {
+        id: id.to_string(),
+        instructions,
+        kind,
+    })
 }
 
 pub fn parse_request(body: &Value) -> Result<Request, String> {
     let obj = body.as_object().ok_or("body must be a JSON object")?;
-    let model = obj.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()).ok_or("`model` is required")?.to_string();
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .ok_or("`model` is required")?
+        .to_string();
     let state = match obj.get("state") {
         Some(s @ (Value::String(_) | Value::Object(_) | Value::Array(_))) => s.clone(),
         _ => return Err("`state` is required: a string, an object or an array".into()),
@@ -85,8 +105,15 @@ pub fn parse_request(body: &Value) -> Result<Request, String> {
     if obj.get("assets").is_some_and(|a| !a.is_null()) {
         return Err("`assets` are not supported: put images in `state` as {\"type\": \"image_url\", \"image_url\": {\"url\": ...}}".into());
     }
-    let questions = obj.get("questions").and_then(Value::as_object).filter(|q| !q.is_empty()).ok_or("`questions` must be a non-empty object")?;
-    let questions = questions.iter().map(|(id, q)| parse_question(id, q)).collect::<Result<Vec<_>, _>>()?;
+    let questions = obj
+        .get("questions")
+        .and_then(Value::as_object)
+        .filter(|q| !q.is_empty())
+        .ok_or("`questions` must be a non-empty object")?;
+    let questions = questions
+        .iter()
+        .map(|(id, q)| parse_question(id, q))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Request { model, state, questions })
 }
 
@@ -110,12 +137,20 @@ fn describe(q: &Question) -> String {
         Kind::Choice { options } => {
             let list: Vec<String> = options.iter().map(|(k, d)| format!("  - \"{k}\": {d}")).collect();
             let keys: Vec<String> = options.iter().map(|(k, _)| format!("\"{k}\": <p>")).collect();
-            format!("{head}\n  Options:\n{}\n  Reply: {{\"probabilities\": {{{}}}}} (sum 1)", list.join("\n"), keys.join(", "))
+            format!(
+                "{head}\n  Options:\n{}\n  Reply: {{\"probabilities\": {{{}}}}} (sum 1)",
+                list.join("\n"),
+                keys.join(", ")
+            )
         }
         Kind::Score { levels } => {
             let list: Vec<String> = levels.iter().enumerate().map(|(i, d)| format!("  - {i}: {d}")).collect();
             let keys: Vec<String> = (0..levels.len()).map(|i| format!("\"{i}\": <p>")).collect();
-            format!("{head}\n  Levels, ordered from low to high:\n{}\n  Reply: {{\"probabilities\": {{{}}}}} (sum 1)", list.join("\n"), keys.join(", "))
+            format!(
+                "{head}\n  Levels, ordered from low to high:\n{}\n  Reply: {{\"probabilities\": {{{}}}}} (sum 1)",
+                list.join("\n"),
+                keys.join(", ")
+            )
         }
     }
 }
@@ -136,7 +171,11 @@ pub fn build_messages(req: &Request) -> Value {
     let user: Value = if items.iter().any(is_image) {
         let mut parts = vec![json!({ "type": "text", "text": "STATE:" })];
         for it in &items {
-            parts.push(if is_image(it) { it.clone() } else { json!({ "type": "text", "text": render(it) }) });
+            parts.push(if is_image(it) {
+                it.clone()
+            } else {
+                json!({ "type": "text", "text": render(it) })
+            });
         }
         parts.push(json!({ "type": "text", "text": tail.trim_start() }));
         Value::Array(parts)
@@ -171,7 +210,12 @@ fn extract_json(text: &str) -> Option<Value> {
 fn number(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().trim_end_matches('%').parse().ok().map(|n: f64| if s.contains('%') { n / 100.0 } else { n }),
+        Value::String(s) => s
+            .trim()
+            .trim_end_matches('%')
+            .parse()
+            .ok()
+            .map(|n: f64| if s.contains('%') { n / 100.0 } else { n }),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         _ => None,
     }
@@ -200,7 +244,11 @@ fn normalized(p: Vec<f64>) -> Option<Vec<f64>> {
 }
 
 fn read_noul(raw: &Value) -> Option<Value> {
-    let p = number(raw).or_else(|| ["yes", "p_yes", "noul", "probability", "true"].iter().find_map(|k| raw.get(*k).and_then(number)))?;
+    let p = number(raw).or_else(|| {
+        ["yes", "p_yes", "noul", "probability", "true"]
+            .iter()
+            .find_map(|k| raw.get(*k).and_then(number))
+    })?;
     // A 0..100 scale is a common slip; anything else out of range is clamped.
     let p = if p > 1.0 && p <= 100.0 { p / 100.0 } else { p };
     Some(json!({ "type": "noul", "noul": round(p.clamp(0.0, 1.0), 4) }))
@@ -232,7 +280,11 @@ fn read_score(levels: &[String], raw: &Value) -> Option<Value> {
         Some(p) => p,
         None => {
             // Only a position was given: spread it over the two neighbouring levels.
-            let s = raw.get("score").and_then(number).or_else(|| number(raw))?.clamp(0.0, (n - 1) as f64);
+            let s = raw
+                .get("score")
+                .and_then(number)
+                .or_else(|| number(raw))?
+                .clamp(0.0, (n - 1) as f64);
             let (lo, frac) = (s.floor() as usize, s.fract());
             let mut p = vec![0.0; n];
             p[lo] = 1.0 - frac;
@@ -245,7 +297,9 @@ fn read_score(levels: &[String], raw: &Value) -> Option<Value> {
     let score: f64 = p.iter().enumerate().map(|(i, x)| i as f64 * x).sum();
     let legend: Map<String, Value> = levels.iter().enumerate().map(|(i, d)| (i.to_string(), json!(d))).collect();
     let probabilities: Map<String, Value> = p.iter().enumerate().map(|(i, x)| (i.to_string(), json!(round(*x, 4)))).collect();
-    Some(json!({ "type": "score", "score": round(score, 2), "confidence": round(confidence(&p), 2), "legend": legend, "probabilities": probabilities }))
+    Some(
+        json!({ "type": "score", "score": round(score, 2), "confidence": round(confidence(&p), 2), "legend": legend, "probabilities": probabilities }),
+    )
 }
 
 /// Turn a chat answer into the `answers` object, or say what was wrong with it.
@@ -259,7 +313,10 @@ pub fn read_answers(questions: &[Question], text: &str) -> Result<Map<String, Va
             Kind::Choice { options } => read_choice(options, raw),
             Kind::Score { levels } => read_score(levels, raw),
         };
-        answers.insert(q.id.clone(), answer.ok_or_else(|| format!("unusable answer for question {:?}", q.id))?);
+        answers.insert(
+            q.id.clone(),
+            answer.ok_or_else(|| format!("unusable answer for question {:?}", q.id))?,
+        );
     }
     Ok(answers)
 }
@@ -283,14 +340,26 @@ mod tests {
         assert!(q(json!({ "type": "noul" })).contains("instructions"));
         assert!(q(json!({ "type": "choice", "instructions": "i", "criteria": { "only": "one" } })).contains("2 and"));
         assert!(q(json!({ "type": "score", "instructions": "i", "criteria": ["one"] })).contains("levels"));
-        assert!(bad(json!({ "model": "m", "state": "x", "assets": {}, "questions": { "a": { "type": "noul", "instructions": "i" } } })).contains("assets"));
-        assert!(parse_request(&json!({ "model": "m", "state": ["a", "b"], "questions": { "a": { "type": "noul", "instructions": "i" } } })).is_ok());
+        assert!(
+            bad(json!({ "model": "m", "state": "x", "assets": {}, "questions": { "a": { "type": "noul", "instructions": "i" } } }))
+                .contains("assets")
+        );
+        assert!(
+            parse_request(&json!({ "model": "m", "state": ["a", "b"], "questions": { "a": { "type": "noul", "instructions": "i" } } }))
+                .is_ok()
+        );
     }
 
     #[test]
     fn noul_reads_numbers_objects_and_percentages() {
         let qs = req(json!({ "a": { "type": "noul", "instructions": "i" } }));
-        for (raw, want) in [(r#"{"a": 0.9}"#, 0.9), (r#"{"a": {"yes": 0.25}}"#, 0.25), (r#"{"a": "80%"}"#, 0.8), (r#"{"a": 95}"#, 0.95), (r#"{"a": true}"#, 1.0)] {
+        for (raw, want) in [
+            (r#"{"a": 0.9}"#, 0.9),
+            (r#"{"a": {"yes": 0.25}}"#, 0.25),
+            (r#"{"a": "80%"}"#, 0.8),
+            (r#"{"a": 95}"#, 0.95),
+            (r#"{"a": true}"#, 1.0),
+        ] {
             let got = read_answers(&qs.questions, raw).unwrap();
             assert_eq!(got["a"]["noul"], json!(want), "{raw}");
             assert_eq!(got["a"]["type"], "noul");
@@ -299,8 +368,13 @@ mod tests {
 
     #[test]
     fn choice_is_normalised_and_ignores_unknown_options() {
-        let qs = req(json!({ "d": { "type": "choice", "instructions": "i", "criteria": { "billing": "b", "shipping": "s", "returns": "r" } } }));
-        let got = read_answers(&qs.questions, r#"{"d": {"probabilities": {"billing": 3, "shipping": 1, "invented": 9}}}"#).unwrap();
+        let qs =
+            req(json!({ "d": { "type": "choice", "instructions": "i", "criteria": { "billing": "b", "shipping": "s", "returns": "r" } } }));
+        let got = read_answers(
+            &qs.questions,
+            r#"{"d": {"probabilities": {"billing": 3, "shipping": 1, "invented": 9}}}"#,
+        )
+        .unwrap();
         assert_eq!(got["d"]["choice"], "billing");
         assert_eq!(got["d"]["probabilities"]["billing"], json!(0.75));
         assert_eq!(got["d"]["probabilities"]["returns"], json!(0.0));
@@ -308,7 +382,10 @@ mod tests {
         assert!(c > 0.0 && c < 1.0);
         // A bare name is a certain answer.
         let named = read_answers(&qs.questions, r#"{"d": {"choice": "returns"}}"#).unwrap();
-        assert_eq!((named["d"]["choice"].as_str(), named["d"]["confidence"].as_f64()), (Some("returns"), Some(1.0)));
+        assert_eq!(
+            (named["d"]["choice"].as_str(), named["d"]["confidence"].as_f64()),
+            (Some("returns"), Some(1.0))
+        );
         assert!(read_answers(&qs.questions, r#"{"d": {"choice": "nonsense"}}"#).is_err());
     }
 

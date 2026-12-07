@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
 type UpstreamStream = Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>;
@@ -41,6 +42,8 @@ pub struct Plan {
     /// Soonest cooldown expiry among skipped endpoints.
     pub retry_in: Option<f64>,
     pub skipped: usize,
+    /// Largest context window among otherwise compatible endpoints that were too small.
+    pub largest_excluded_context: Option<u64>,
 }
 
 pub enum SuccessBody {
@@ -80,7 +83,9 @@ pub struct Exhausted {
 
 pub enum CompleteError {
     UnknownModel(String),
+    ContextTooLong { estimated_tokens: u64, largest_context: u64 },
     Exhausted(Box<Exhausted>),
+    Deadline,
 }
 
 struct UpstreamFailure {
@@ -93,7 +98,12 @@ struct UpstreamFailure {
 
 impl UpstreamFailure {
     fn new(kind: FailKind, status: Option<u16>, message: impl Into<String>) -> Self {
-        Self { kind, status, message: message.into(), retry_after: None, body: None,
+        Self {
+            kind,
+            status,
+            message: message.into(),
+            retry_after: None,
+            body: None,
         }
     }
 }
@@ -104,16 +114,24 @@ impl UpstreamFailure {
 const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
 
 pub fn fill_thought_signatures(body: &mut Value) {
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else { return };
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
     for call in messages
         .iter_mut()
         .filter(|m| m["role"] == "assistant")
         .filter_map(|m| m.get_mut("tool_calls").and_then(Value::as_array_mut))
         .flatten()
     {
-        let has = call.pointer("/extra_content/google/thought_signature").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+        let has = call
+            .pointer("/extra_content/google/thought_signature")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
         if !has && let Some(obj) = call.as_object_mut() {
-            obj.insert("extra_content".into(), json!({ "google": { "thought_signature": SKIP_THOUGHT_SIGNATURE } }));
+            obj.insert(
+                "extra_content".into(),
+                json!({ "google": { "thought_signature": SKIP_THOUGHT_SIGNATURE } }),
+            );
         }
     }
 }
@@ -158,15 +176,30 @@ fn unwrap_body(v: &Value) -> &Value {
 }
 
 fn retry_after(headers: &HeaderMap, body: Option<&Value>) -> Option<f64> {
-    let from_header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).and_then(|s| value_seconds(&json!(s)));
+    let from_header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| value_seconds(&json!(s)))
+    };
     from_header("retry-after").or_else(|| from_header("x-ratelimit-reset")).or_else(|| {
-        let hdrs = &unwrap_body(body?)["error"]["metadata"]["headers"];
-        value_seconds(&hdrs["Retry-After"]).or_else(|| value_seconds(&hdrs["X-RateLimit-Reset"]))
+        let error = &unwrap_body(body?)["error"];
+        let hdrs = &error["metadata"]["headers"];
+        value_seconds(&hdrs["Retry-After"])
+            .or_else(|| value_seconds(&hdrs["X-RateLimit-Reset"]))
+            .or_else(|| {
+                error["details"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|detail| detail["retryDelay"].as_str()?.strip_suffix('s')?.parse::<f64>().ok())
+                    .find(|delay| delay.is_finite() && *delay > 0.0)
+            })
     })
 }
 
 fn error_text(body: Option<&Value>, fallback: &str) -> String {
-    let Some(body) = body.map(unwrap_body).filter(|b| b.is_object()) else { return fallback.to_string();
+    let Some(body) = body.map(unwrap_body).filter(|b| b.is_object()) else {
+        return fallback.to_string();
     };
     let err = body.get("error").unwrap_or(body);
     match err {
@@ -200,9 +233,42 @@ fn failure_from_error_body(body: &Value, headers: &HeaderMap) -> UpstreamFailure
 pub fn needs(body: &Value) -> (bool, bool) {
     let tools = truthy(body.get("tools"));
     let vision = body["messages"].as_array().into_iter().flatten().any(|m| {
-        m["content"].as_array().into_iter().flatten().any(|p| matches!(p["type"].as_str(), Some("image_url" | "input_image")))
+        m["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| matches!(p["type"].as_str(), Some("image_url" | "input_image")))
     });
     (tools, vision)
+}
+
+/// A rough screening estimate shared across models with different tokenizers.
+fn estimated_context_tokens(body: &Value) -> u64 {
+    let chars = |value: &Value| value.as_str().map_or(0, |s| s.chars().count() as u64);
+    let messages = body["messages"].as_array().into_iter().flatten();
+    let input_tokens = messages
+        .map(|message| {
+            let content = &message["content"];
+            // Count text parts, leaving media tokenization to the provider.
+            let text = match content.as_array() {
+                Some(parts) => parts.iter().map(|part| chars(&part["text"])).sum(),
+                None => chars(content),
+            };
+            let tool_arguments: u64 = message["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|call| chars(&call["function"]["arguments"]))
+                .sum();
+            // Round down to leave room for differences between tokenizers.
+            1 + (text + tool_arguments) / 6
+        })
+        .sum::<u64>();
+    let output_tokens = body["max_completion_tokens"]
+        .as_u64()
+        .or_else(|| body["max_tokens"].as_u64())
+        .unwrap_or(0);
+    input_tokens.saturating_add(output_tokens)
 }
 
 #[derive(Debug, PartialEq)]
@@ -258,8 +324,17 @@ pub struct Router {
 
 impl Router {
     pub fn new(settings: Arc<Settings>, catalog: Arc<Catalog>, health: Arc<Health>, client: reqwest::Client) -> Self {
-        let caps = settings.capabilities_file.as_deref().map_or_else(Capabilities::new, Capabilities::with_file);
-        Self { settings, catalog, health, caps, client, sessions: Mutex::new(HashMap::new()),
+        let caps = settings
+            .capabilities_file
+            .as_deref()
+            .map_or_else(Capabilities::new, Capabilities::with_file);
+        Self {
+            settings,
+            catalog,
+            health,
+            caps,
+            client,
+            sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -278,10 +353,9 @@ impl Router {
 
     fn chain(&self, tier: &str, with_fallback: bool) -> Vec<Arc<Model>> {
         let mut tiers = vec![tier.to_string()];
-        if with_fallback
-            && let Some(cfg) = self.settings.tier(tier) {
-                tiers.extend(cfg.fallback.iter().cloned());
-            }
+        if with_fallback && let Some(cfg) = self.settings.tier(tier) {
+            tiers.extend(cfg.fallback.iter().cloned());
+        }
         tiers.iter().flat_map(|t| self.catalog.in_tier(t)).collect()
     }
 
@@ -303,12 +377,16 @@ impl Router {
         if sessions.len() >= 5000 {
             sessions.retain(|_, v| v.1 > t);
         }
-        if !sessions.contains_key(session) && sessions.len() >= 5000 {
-            if let Some(oldest) = sessions.iter().min_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|(k, _)| k.clone()) {
-                sessions.remove(&oldest);
-            }
+        if !sessions.contains_key(session)
+            && sessions.len() >= 5000
+            && let Some(oldest) = sessions.iter().min_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|(k, _)| k.clone())
+        {
+            sessions.remove(&oldest);
         }
-        sessions.insert(session.to_string(), (model.name.clone(), t + self.settings.session_ttl_minutes * 60.0));
+        sessions.insert(
+            session.to_string(),
+            (model.name.clone(), t + self.settings.session_ttl_minutes * 60.0),
+        );
     }
 
     /// Ordered endpoints to try for `requested`.
@@ -318,7 +396,26 @@ impl Router {
     /// fallback: "auto" (tiers fall through their chain, named models do not), "none"
     /// (never leave the requested tier/model), "tier" (a named model falls back to the
     /// rest of its tier chain).
-    pub fn plan(&self, requested: &str, fallback: &str, session: Option<&str>, needs_tools: bool, needs_vision: bool) -> Result<Plan, String> {
+    pub fn plan(
+        &self,
+        requested: &str,
+        fallback: &str,
+        session: Option<&str>,
+        needs_tools: bool,
+        needs_vision: bool,
+    ) -> Result<Plan, String> {
+        self.plan_with_context(requested, fallback, session, needs_tools, needs_vision, 0)
+    }
+
+    fn plan_with_context(
+        &self,
+        requested: &str,
+        fallback: &str,
+        session: Option<&str>,
+        needs_tools: bool,
+        needs_vision: bool,
+        estimated_tokens: u64,
+    ) -> Result<Plan, String> {
         let mut pairs: Vec<(Arc<Model>, Arc<Endpoint>)> = Vec::new();
         if self.settings.tier(requested).is_some() {
             let mut models = self.chain(requested, fallback != "none");
@@ -344,7 +441,12 @@ impl Router {
                 Some((m, e)) => {
                     pairs.push((m.clone(), e.clone()));
                     if fallback == "tier" {
-                        pairs.extend(m.endpoints.iter().filter(|x| x.reference() != e.reference()).map(|x| (m.clone(), x.clone())));
+                        pairs.extend(
+                            m.endpoints
+                                .iter()
+                                .filter(|x| x.reference() != e.reference())
+                                .map(|x| (m.clone(), x.clone())),
+                        );
                     }
                 }
                 None => pairs.extend(model.endpoints.iter().map(|e| (model.clone(), e.clone()))),
@@ -365,6 +467,10 @@ impl Router {
         let mut plan = Plan::default();
         for (model, ep) in pairs {
             if (needs_tools && ep.tools == Some(false)) || (needs_vision && ep.vision == Some(false)) {
+                continue;
+            }
+            if let Some(limit) = ep.context.filter(|&limit| limit > 0 && limit < estimated_tokens) {
+                plan.largest_excluded_context = plan.largest_excluded_context.max(Some(limit));
                 continue;
             }
             let wait = self.health.cooldown(&ep.provider, &ep.raw_id);
@@ -449,7 +555,14 @@ impl Router {
         let idle = Duration::from_secs_f64(self.settings.stream_idle_timeout);
 
         let opening = async {
-            let resp = self.client.post(url).headers(headers).json(body).send().await.map_err(network_failure)?;
+            let resp = self
+                .client
+                .post(url)
+                .headers(headers)
+                .json(body)
+                .send()
+                .await
+                .map_err(network_failure)?;
             let status = resp.status().as_u16();
             let resp_headers = resp.headers().clone();
             if status != 200 {
@@ -527,15 +640,36 @@ impl Router {
         }))
     }
 
-    async fn send(&self, cand: &Candidate, body: &Value, stream: bool) -> Result<SuccessBody, UpstreamFailure> {
-        if stream {
-            self.call_stream(cand, body).await.map(SuccessBody::Stream)
-        } else {
-            self.call_json(cand, body).await.map(SuccessBody::Json)
+    async fn send(
+        &self,
+        cand: &Candidate,
+        body: &Value,
+        stream: bool,
+        deadline: Instant,
+    ) -> Result<Result<SuccessBody, UpstreamFailure>, CompleteError> {
+        let upstream = async {
+            if stream {
+                self.call_stream(cand, body).await.map(SuccessBody::Stream)
+            } else {
+                self.call_json(cand, body).await.map(SuccessBody::Json)
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => Err(CompleteError::Deadline),
+            result = upstream => {
+                if Instant::now() >= deadline { Err(CompleteError::Deadline) } else { Ok(result) }
+            }
         }
     }
 
-    pub async fn complete(&self, mut body: Value, fallback: &str, session: Option<&str>) -> Result<Success, CompleteError> {
+    pub async fn complete(
+        &self,
+        mut body: Value,
+        fallback: &str,
+        session: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Success, CompleteError> {
         let mut requested = body["model"].as_str().unwrap_or("").to_string();
         if let Some(v) = self.settings.variant(&requested) {
             body["reasoning_effort"] = json!(v.reasoning_effort);
@@ -543,7 +677,19 @@ impl Router {
         }
         let stream = truthy(body.get("stream"));
         let (needs_tools, needs_vision) = needs(&body);
-        let plan = self.plan(&requested, fallback, session, needs_tools, needs_vision).map_err(CompleteError::UnknownModel)?;
+        let estimated_tokens = estimated_context_tokens(&body);
+        let plan = self
+            .plan_with_context(&requested, fallback, session, needs_tools, needs_vision, estimated_tokens)
+            .map_err(CompleteError::UnknownModel)?;
+        if plan.candidates.is_empty()
+            && plan.skipped == 0
+            && let Some(largest_context) = plan.largest_excluded_context
+        {
+            return Err(CompleteError::ContextTooLong {
+                estimated_tokens,
+                largest_context,
+            });
+        }
 
         let mut attempts: Vec<Attempt> = Vec::new();
         let mut last: Option<UpstreamFailure> = None;
@@ -561,14 +707,18 @@ impl Router {
             if ep.base_url.contains("generativelanguage.googleapis.com") {
                 fill_thought_signatures(&mut attempt);
             }
-            let mut result = self.send(cand, &attempt, stream).await;
+            let mut result = self.send(cand, &attempt, stream, deadline).await?;
             let relearn = match &result {
                 Err(f) if f.kind == FailKind::BadRequest => self.caps.learn_from(&ep.provider, &ep.raw_id, &f.message),
                 _ => false,
             };
             if relearn && self.caps.apply(&ep.provider, &ep.raw_id, &mut attempt) {
-                tracing::info!("{} rejected reasoning_effort: learned the rule, retrying once ({:?})", ep.reference(), self.caps.get(&ep.provider, &ep.raw_id));
-                result = self.send(cand, &attempt, stream).await;
+                tracing::info!(
+                    "{} rejected reasoning_effort: learned the rule, retrying once ({:?})",
+                    ep.reference(),
+                    self.caps.get(&ep.provider, &ep.raw_id)
+                );
+                result = self.send(cand, &attempt, stream, deadline).await?;
             }
             match result {
                 Err(f) => {
@@ -587,7 +737,11 @@ impl Router {
                         f.kind.as_str(),
                         f.status.map_or("-".to_string(), |s| s.to_string()),
                         truncate(&f.message, 120),
-                        if cooldown > 0.0 { format!(", cooling down {cooldown:.0}s") } else { String::new() }
+                        if cooldown > 0.0 {
+                            format!(", cooling down {cooldown:.0}s")
+                        } else {
+                            String::new()
+                        }
                     );
                     attempts.push(Attempt {
                         provider: ep.provider.clone(),
@@ -596,7 +750,7 @@ impl Router {
                         kind: f.kind.as_str(),
                         status: f.status,
                         error: truncate(&f.message, 300),
-                        cooldown_seconds: cooldown.round() as i64,
+                        cooldown_seconds: cooldown.ceil() as i64,
                     });
                     last = Some(f);
                 }
@@ -611,7 +765,10 @@ impl Router {
                         cand.model.tier.as_deref().unwrap_or("unrated"),
                         attempts.len()
                     );
-                    return Ok(Success { candidate: cand.clone(), failed_attempts: attempts.len(), body: body_out,
+                    return Ok(Success {
+                        candidate: cand.clone(),
+                        failed_attempts: attempts.len(),
+                        body: body_out,
                     });
                 }
             }
@@ -657,8 +814,14 @@ mod tests {
                 { "id": "b", "type": "function", "extra_content": { "google": { "thought_signature": "REAL" } }, "function": { "name": "g", "arguments": "{}" } } ] },
             { "role": "tool", "tool_call_id": "a", "content": "x" } ] });
         fill_thought_signatures(&mut b);
-        assert_eq!(b["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], SKIP_THOUGHT_SIGNATURE);
-        assert_eq!(b["messages"][1]["tool_calls"][1]["extra_content"]["google"]["thought_signature"], "REAL");
+        assert_eq!(
+            b["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            SKIP_THOUGHT_SIGNATURE
+        );
+        assert_eq!(
+            b["messages"][1]["tool_calls"][1]["extra_content"]["google"]["thought_signature"],
+            "REAL"
+        );
         assert!(b["messages"][0].get("tool_calls").is_none());
         fill_thought_signatures(&mut json!({ "model": "m" })); // no messages: no panic
     }
@@ -704,7 +867,10 @@ mod tests {
         assert_eq!(needs(&json!({ "tools": [], "messages": [] })), (false, false));
         let img = json!({ "messages": [{ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": "x" } }] }] });
         assert_eq!(needs(&img), (false, true));
-        assert_eq!(needs(&json!({ "messages": [{ "role": "user", "content": "plain" }] })), (false, false));
+        assert_eq!(
+            needs(&json!({ "messages": [{ "role": "user", "content": "plain" }] })),
+            (false, false)
+        );
     }
 
     #[test]

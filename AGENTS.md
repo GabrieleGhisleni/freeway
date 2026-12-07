@@ -15,7 +15,7 @@ deploy/env.sh keys|set|new-token|edit # .env del Pi (chiavi e ROUTER_TOKENS)
 ```
 
 - `deploy.sh` accetta solo `main` pulito (altrimenti `--force`). Committa **prima** di fare deploy.
-- Dopo il restart il server impiega circa **un minuto** a mettersi in ascolto (sonda i modelli NVIDIA): lo script aspetta fino a 90 s. Se dice "did not come up", guarda `ssh rpi 'journalctl -u freeway -n 30'` prima di allarmarti.
+- Dopo il restart il server ascolta mentre carica il catalogo e sonda i modelli NVIDIA. Lo script aspetta fino a 90 s che `/health` indichi che il servizio è pronto. Se dice "did not come up", guarda `ssh rpi 'journalctl -u freeway -n 30'`.
 - Il Pi tiene stato in `~/freeway/data/` (`freeway.sqlite3`, `health.json`, cache legacy `scores.json`). `deploy.sh` non lo tocca; il servizio può scrivere solo lì.
 
 ## Mappa del codice (`rust/src/`)
@@ -26,7 +26,7 @@ deploy/env.sh keys|set|new-token|edit # .env del Pi (chiavi e ROUTER_TOKENS)
 
 - **Modelli senza punteggio** (`unrated`): nessun tier li sceglie finché c'è un endpoint valutato disponibile; sono l'ultima risorsa prima dell'errore (non con `x-router-fallback: none`).
 - **Errori 503, mai 502/504**: Cloudflare sostituisce quelli con una pagina HTML e il chiamante non vedrebbe il JSON.
-- **Pause**: un 429 mette in pausa l'endpoint per il `Retry-After` del provider (tetto 6 h); due modelli limitati di fila mettono in pausa l'intero provider. Stato in `data/health.json`, scritto subito sui fallimenti e al massimo ogni 30 s sui successi.
+- **Pause**: un 429 mette in pausa l'endpoint per il `Retry-After` del provider (tetto 6 h); due modelli limitati di fila mettono in pausa l'intero provider. Stato in `data/health.json`, scritto in background appena possibile sui fallimenti e al massimo ogni 30 s sui successi.
 - Ogni nuovo endpoint o comportamento visibile ha un test in `rust/tests/routing.rs` (o unit test nel modulo).
 - I test passano `health_file: null` nello YAML per non scrivere su disco: fallo anche nei nuovi.
 

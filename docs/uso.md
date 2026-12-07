@@ -83,29 +83,42 @@ client.chat.completions.create(model="fast", reasoning_effort="none", messages=[
 
 | Codice | Significato |
 |---|---|
+| 400 `context_length_exceeded` | la stima del testo più i token di output richiesti supera la finestra di contesto di tutti gli endpoint compatibili |
 | 401 | token mancante o sbagliato |
 | 404 | modello o tier sconosciuto (il messaggio elenca i tier) |
+| 413 `request_too_large` | il body JSON supera 8 MiB, comprese le immagini codificate in base64, oppure il provider applica un limite più basso |
+| 429 `rate_limit_exceeded` | il token ha raggiunto il limite di richieste. `Retry-After` indica quanti secondi aspettare |
 | 503 `all_providers_failed` | tutti gli endpoint provati hanno fallito; il messaggio li riassume per tipo (es. `5 rate_limit, 2 server`), `error.tried` dice cosa è successo a ciascuno, `retry-after` indica quando uno si libera |
 | 503 `all_providers_busy` | tutto è in pausa; header `retry-after` con i secondi |
 | 503 `no_endpoint` | nessun provider caricato, tier vuoto con `fallback: none`, o nessun modello supporta tool/immagini |
+| 503 `request_timeout` | è scaduto il tempo complessivo della richiesta |
 
 Un errore del router è sempre un JSON con `error.type`. Non usa mai 502 né 504: Cloudflare, davanti al server, li sostituisce con una sua pagina HTML.
 
+Chat e Decision API hanno un limite complessivo di 90 secondi (`total_request_timeout` in `config.yaml`). Tutti i tentativi condividono la stessa scadenza.
+Se lo streaming è già iniziato, freeway invia l'errore `request_timeout` in un evento SSE, chiude il flusso e registra il consumo come incompleto.
+Le stesse API condividono un limite di 30 richieste per token negli ultimi 60 secondi (`requests_per_minute_per_token` in `config.yaml`, disattivabile con `0`). Se l'autenticazione è disattivata, il limite è condiviso fra le richieste anonime.
+
+Gli endpoint con una finestra di contesto nota e troppo piccola vengono saltati prima dei tentativi. I provider calcolano i token esatti, compresi quelli delle immagini.
+
 ### Altri endpoint
 
-Tutti richiedono il token, compreso `/health`.
+`GET /health` è pubblico. Gli altri endpoint richiedono il token.
 
 | Endpoint | Cosa fa |
 |---|---|
 | `GET /v1/models` | tier e modelli con tier, punteggio e provider |
 | `GET /v1/models/{id}` | un solo tier o modello (anche `<provider>/<id>`); 404 `model_not_found`. |
 | `GET /admin/status` (*) | provider attivi/saltati, punteggi, modelli per tier con pause ed errori, elenco `unrated` |
-| `GET /admin/info` (*) | pause attive (chi, perché, fino a quando), riuscite/fallite per modello e per provider, errori per tipo. |
+| `GET /admin/info` (*) | pause attive, riuscite e fallimenti nelle ultime 24 ore per modello e provider (`window_seconds: 86400`), errori per tipo e categoria dell'ultimo fallimento (`last_failure_kind`). |
 | `GET /admin/usage` (*) | consumi persistenti per token, provider e modello; dettagli in [README](../README.md#token-con-nome-e-consumi) |
 | `POST /admin/refresh` (*) | rilegge subito gli elenchi dei provider |
-| `GET /health` | `{"status":"ok"}` |
+| `GET /health` | 200 con `{"status":"ok","models":N}` quando il servizio è pronto. 503 con `status: "starting"` durante il primo caricamento o `status: "unavailable"` se nessun provider attivo ha modelli. `models` conta i modelli caricati dai provider. |
 | `POST /v1/systemone` | Decision API (vedi [README](../README.md#decision-api)) |
 
 (*) Da internet rispondono 404: il tunnel li blocca. Si usano dal Pi: `ssh rpi 'curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4100/admin/status'`.
 
-Le pause (es. un 429 con `Retry-After`) e i contatori sono salvati in `data/health.json` (`health_file` in `config.yaml`, `null` = solo memoria): un riavvio non fa riprovare subito chi è ancora bloccato.
+Con i provider disattivati o privi di chiavi, il servizio risponde 200 con `models: 0` dopo l'inizializzazione ed è possibile usare `fake`.
+
+Le pause e i contatori delle ultime 24 ore, aggregati al minuto, sono salvati in `data/health.json` (`health_file` in `config.yaml`, `null` = solo memoria). Al primo avvio con un file precedente vengono mantenute le pause ancora attive e la finestra dei nuovi contatori parte da zero.
+Il salvataggio avviene in background con sostituzione atomica del file e viene completato allo spegnimento regolare.

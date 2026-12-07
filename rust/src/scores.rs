@@ -22,9 +22,12 @@ const URL: &str = "https://artificialanalysis.ai/api/v2/language/models/free";
 pub fn parse(rows: &[Value]) -> HashMap<String, f64> {
     let mut table: HashMap<String, f64> = HashMap::new();
     for r in rows {
-        let Some(value) = r["evaluations"]["artificial_analysis_intelligence_index"].as_f64() else { continue;
+        let Some(value) = r["evaluations"]["artificial_analysis_intelligence_index"].as_f64() else {
+            continue;
         };
-        let Some(slug) = r["slug"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(slug) = r["slug"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
         let k = normalize::family_key(slug);
         if k.is_empty() {
             continue;
@@ -66,7 +69,11 @@ impl ScoreBook {
     }
 
     fn build(cfg: ScoresConfig, client: reqwest::Client, store: Option<Arc<Store>>) -> Self {
-        let book = Self { cfg, client, state: RwLock::new(State::default()), store,
+        let book = Self {
+            cfg,
+            client,
+            state: RwLock::new(State::default()),
+            store,
         };
         book.load_cache();
         book
@@ -77,19 +84,21 @@ impl ScoreBook {
         let data = match cached {
             Some(data) => data,
             None => {
-                let Ok(text) = std::fs::read_to_string(&self.cfg.cache_file) else { return };
+                let Ok(text) = std::fs::read_to_string(&self.cfg.cache_file) else {
+                    return;
+                };
                 let Ok(data) = serde_json::from_str::<Value>(&text) else { return };
-                if let (Some(store), Some(at)) = (&self.store, data["fetched_at"].as_f64()) {
-                    if data["table"].is_object()
-                        && let Err(e) = store.save_scores(&self.cfg.cache_file, &data["table"], at)
-                    {
-                        tracing::warn!("could not migrate score cache: {e}");
-                    }
+                if let (Some(store), Some(at)) = (&self.store, data["fetched_at"].as_f64())
+                    && data["table"].is_object()
+                    && let Err(e) = store.save_scores(&self.cfg.cache_file, &data["table"], at)
+                {
+                    tracing::warn!("could not migrate score cache: {e}");
                 }
                 data
             }
         };
-        let (Some(table), Some(at)) = (data["table"].as_object(), data["fetched_at"].as_f64()) else { return;
+        let (Some(table), Some(at)) = (data["table"].as_object(), data["fetched_at"].as_f64()) else {
+            return;
         };
         let mut st = self.state.write().unwrap();
         st.table = table.iter().filter_map(|(k, v)| v.as_f64().map(|f| (k.clone(), f))).collect();
@@ -119,8 +128,11 @@ impl ScoreBook {
         }
         let Some(key) = self.cfg.api_key() else {
             let cached = self.entries() > 0;
-            self.state.write().unwrap().error =
-                Some(format!("{} is not set{}", self.cfg.api_key_env, if cached { " (using cached scores)" } else { "" }));
+            self.state.write().unwrap().error = Some(format!(
+                "{} is not set{}",
+                self.cfg.api_key_env,
+                if cached { " (using cached scores)" } else { "" }
+            ));
             return;
         };
         match self.fetch(&key).await {
@@ -185,7 +197,10 @@ impl ScoreBook {
     /// Lowest score among the names the benchmark knows.
     pub fn lookup(&self, names: &BTreeSet<String>) -> Option<f64> {
         let st = self.state.read().unwrap();
-        names.iter().filter_map(|n| st.table.get(&normalize::family_key(n)).copied()).reduce(f64::min)
+        names
+            .iter()
+            .filter_map(|n| st.table.get(&normalize::family_key(n)).copied())
+            .reduce(f64::min)
     }
 
     #[cfg(test)]
@@ -204,7 +219,11 @@ mod tests {
 
     #[test]
     fn parse_takes_lowest_variant_and_skips_nulls() {
-        let table = parse(&[row("model-x-high", Some(40.0)), row("model-x-low", Some(31.0)), row("model-y", None), json!({"slug": null}),
+        let table = parse(&[
+            row("model-x-high", Some(40.0)),
+            row("model-x-low", Some(31.0)),
+            row("model-y", None),
+            json!({"slug": null}),
         ]);
         assert_eq!(table.len(), 1);
         assert_eq!(table["modelx"], 31.0);

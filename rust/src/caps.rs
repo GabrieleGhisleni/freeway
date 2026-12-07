@@ -53,7 +53,15 @@ pub fn learn(message: &str) -> Option<Effort> {
             }
         }
     }
-    const NO: [&str; 7] = ["not supported", "unsupported", "does not support", "doesn't support", "unknown parameter", "unrecognized", "extra inputs"];
+    const NO: [&str; 7] = [
+        "not supported",
+        "unsupported",
+        "does not support",
+        "doesn't support",
+        "unknown parameter",
+        "unrecognized",
+        "extra inputs",
+    ];
     NO.iter().any(|p| m.contains(p)).then_some(Effort::Unsupported)
 }
 
@@ -68,7 +76,7 @@ pub fn adapt(body: &mut Value, rule: &Effort) -> bool {
             true
         }
         Effort::Only(allowed) => {
-            if allowed.iter().any(|a| *a == current) {
+            if allowed.contains(&current) {
                 return false;
             }
             let Some(want) = rank(&current) else { return false };
@@ -118,11 +126,18 @@ impl Capabilities {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::warn!("could not read {} ({e}): starting with no capabilities", path.display()),
         }
-        Self { rules: Mutex::new(rules), path: Some(path) }
+        Self {
+            rules: Mutex::new(rules),
+            path: Some(path),
+        }
     }
 
     pub fn get(&self, provider: &str, endpoint: &str) -> Option<Effort> {
-        self.rules.lock().unwrap().get(&(provider.to_string(), endpoint.to_string())).cloned()
+        self.rules
+            .lock()
+            .unwrap()
+            .get(&(provider.to_string(), endpoint.to_string()))
+            .cloned()
     }
 
     /// Fixes `body` with the rule already known for this endpoint, if any. True when it changed.
@@ -145,7 +160,14 @@ impl Capabilities {
 
     fn write(&self, rules: &BTreeMap<(String, String), Effort>) {
         let Some(path) = &self.path else { return };
-        let rows: Vec<Row> = rules.iter().map(|((p, e), r)| Row { provider: p.clone(), endpoint: e.clone(), rule: r.clone() }).collect();
+        let rows: Vec<Row> = rules
+            .iter()
+            .map(|((p, e), r)| Row {
+                provider: p.clone(),
+                endpoint: e.clone(),
+                rule: r.clone(),
+            })
+            .collect();
         let result = (|| -> std::io::Result<()> {
             if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(dir)?;
@@ -170,9 +192,18 @@ mod tests {
 
     #[test]
     fn learns_the_messages_seen_in_production() {
-        assert_eq!(learn("`reasoning_effort` is not supported with this model"), Some(Effort::Unsupported));
-        assert_eq!(learn("`reasoning_effort` must be one of `low`, `medium`, or `high`"), only(&["low", "medium", "high"]));
-        assert_eq!(learn("Reasoning is mandatory for this endpoint and cannot be disabled."), only(&["low", "medium", "high"]));
+        assert_eq!(
+            learn("`reasoning_effort` is not supported with this model"),
+            Some(Effort::Unsupported)
+        );
+        assert_eq!(
+            learn("`reasoning_effort` must be one of `low`, `medium`, or `high`"),
+            only(&["low", "medium", "high"])
+        );
+        assert_eq!(
+            learn("Reasoning is mandatory for this endpoint and cannot be disabled."),
+            only(&["low", "medium", "high"])
+        );
         assert_eq!(learn("Function call is missing a thought_signature"), None);
         assert_eq!(learn("high demand, try again later"), None);
     }
@@ -206,7 +237,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("freeway-caps-{}.json", std::process::id()));
         let c = Capabilities::with_file(&path);
         assert!(c.learn_from("groq", "allam-2-7b", "`reasoning_effort` is not supported with this model"));
-        assert!(!c.learn_from("groq", "allam-2-7b", "`reasoning_effort` is not supported with this model"), "not new twice");
+        assert!(
+            !c.learn_from("groq", "allam-2-7b", "`reasoning_effort` is not supported with this model"),
+            "not new twice"
+        );
         assert!(!c.learn_from("groq", "x", "overloaded"));
         let mut b = json!({ "reasoning_effort": "none" });
         assert!(c.apply("groq", "allam-2-7b", &mut b));

@@ -5,6 +5,8 @@ host: 127.0.0.1
 port: 4100
 database_file: data/freeway.sqlite3  # usage history and persistent score cache
 refresh_minutes: 30        # how often provider model lists are re-read
+total_request_timeout: 90  # total seconds for each chat or decision request, including retries and streams
+requests_per_minute_per_token: 30  # chat and decisions share a rolling minute; 0 disables the limit
 first_token_timeout: 60    # seconds to wait for the first streamed chunk before trying the next provider
 health_file: data/health.json  # pauses (429 + Retry-After) and ok/failed counters survive restarts; null = memory only
 max_attempts: 8            # endpoints tried per request before giving up
@@ -65,6 +67,7 @@ providers:
       - "*image*"
       - "*audio*"
       - "*live*"
+      - "genie-4"                  # BidiGenerateContent (Live API only)
       - "*aqa*"
       - "*robotics*"
       - "*computer-use*"

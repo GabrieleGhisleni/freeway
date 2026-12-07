@@ -114,7 +114,12 @@ fn d_scores_cache() -> String {
 
 impl Default for ScoresConfig {
     fn default() -> Self {
-        Self { api_key_env: d_scores_key(), refresh_hours: d_scores_hours(), cache_file: d_scores_cache(), url: None }
+        Self {
+            api_key_env: d_scores_key(),
+            refresh_hours: d_scores_hours(),
+            cache_file: d_scores_cache(),
+            url: None,
+        }
     }
 }
 
@@ -142,6 +147,12 @@ fn d_connect() -> f64 {
 }
 fn d_request() -> f64 {
     120.0
+}
+fn d_total_request() -> u32 {
+    90
+}
+fn d_requests_per_minute() -> u32 {
+    30
 }
 fn d_first() -> f64 {
     30.0
@@ -177,9 +188,15 @@ pub struct Settings {
     pub refresh_minutes: f64,
     #[serde(default = "d_connect")]
     pub connect_timeout: f64,
-    /// Non-streaming: whole response.
+    /// Non-streaming: whole upstream response per attempt.
     #[serde(default = "d_request")]
     pub request_timeout: f64,
+    /// Time budget in seconds for the entire incoming generation request.
+    #[serde(default = "d_total_request")]
+    pub total_request_timeout: u32,
+    /// Maximum generation requests in a rolling minute, per access token. Zero disables the limit.
+    #[serde(default = "d_requests_per_minute")]
+    pub requests_per_minute_per_token: u32,
     /// Streaming: time allowed before the first chunk.
     #[serde(default = "d_first")]
     pub first_token_timeout: f64,
@@ -222,6 +239,9 @@ impl Settings {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        if self.total_request_timeout == 0 {
+            return Err("total_request_timeout must be positive".into());
+        }
         let names: Vec<&str> = self.tiers.iter().map(|t| t.name.as_str()).collect();
         let mut sorted = names.clone();
         sorted.sort();
@@ -246,9 +266,10 @@ impl Settings {
         }
         for (key, ov) in &self.models {
             if let Some(t) = &ov.tier
-                && !names.contains(&t.as_str()) {
-                    return Err(format!("model override {key:?} uses unknown tier {t:?}").into());
-                }
+                && !names.contains(&t.as_str())
+            {
+                return Err(format!("model override {key:?} uses unknown tier {t:?}").into());
+            }
         }
         let mut pnames: Vec<&str> = self.providers.iter().map(|p| p.name.as_str()).collect();
         let n = pnames.len();
@@ -302,6 +323,7 @@ providers:
     fn defaults_and_tier_for_score() {
         let s = Settings::from_yaml(BASE).unwrap();
         assert_eq!(s.port, 4100);
+        assert_eq!(s.total_request_timeout, 90);
         assert!(s.scores.is_some());
         assert_eq!(s.providers[0].kind, Kind::Openai);
         assert_eq!(s.providers[0].priority, 100);

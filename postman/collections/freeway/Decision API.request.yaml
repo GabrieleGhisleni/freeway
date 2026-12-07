@@ -1,5 +1,5 @@
 $kind: http-request
-description: "Domande tipizzate (noul, choice, score) su uno state: risponde con probabilità. Alias: /api/alpha/decisions."
+description: "Domande tipizzate (noul, choice, score) su uno state. Alias /api/alpha/decisions. Budget predefinito di 90 secondi per tutti i tentativi, body fino a 8 MiB e 30 richieste/minuto per token condivise con la chat."
 url: "{{baseUrl}}/v1/systemone"
 method: POST
 headers:

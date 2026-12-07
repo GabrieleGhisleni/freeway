@@ -12,10 +12,24 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 /// Trailing tokens that describe packaging, not the model.
-const NOISE: &[&str] = &["free", "bf16", "fp8", "fp16", "fp32", "gguf", "awq", "gptq", "int4", "int8", "hf", "latest"];
+const NOISE: &[&str] = &[
+    "free", "bf16", "fp8", "fp16", "fp32", "gguf", "awq", "gptq", "int4", "int8", "hf", "latest",
+];
 /// Trailing tokens that describe how a benchmark ran the model (reasoning effort).
-const VARIANT: &[&str] =
-    &["reasoning", "non", "thinking", "adaptive", "default", "fallback", "minimal", "low", "medium", "high", "xhigh", "max"];
+const VARIANT: &[&str] = &[
+    "reasoning",
+    "non",
+    "thinking",
+    "adaptive",
+    "default",
+    "fallback",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
 
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[_\s]+").unwrap());
 static DASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-{2,}").unwrap());
@@ -91,7 +105,10 @@ mod tests {
     fn key_keeps_vendor_named_models_intact() {
         assert_eq!(key("deepseek-v4.1-flash-free"), "deepseek-v4.1-flash");
         assert_eq!(key("deepseek/deepseek-v4.1-flash-1017"), "deepseek-v4.1-flash");
-        assert_eq!(key("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"), "nvidia-nemotron-3.5-lightning-30b-a3b");
+        assert_eq!(
+            key("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"),
+            "nvidia-nemotron-3.5-lightning-30b-a3b"
+        );
     }
 
     #[test]
@@ -107,8 +124,14 @@ mod tests {
     fn family_key_joins_provider_and_benchmark_spellings() {
         assert_eq!(family_key("gemini-3.5-flash"), family_key("gemini-3-5-flash-high"));
         assert_eq!(family_key("gemini-3.5-flash"), "gemini35flash");
-        assert_eq!(family_key("deepseek-v4.1-flash-free"), family_key("deepseek-v4-1-flash-1017-non-reasoning"));
-        assert_eq!(family_key("nemotron-3-nano-omni-30b-a3b-reasoning"), family_key("nemotron-3-nano-omni-30b-a3b"));
+        assert_eq!(
+            family_key("deepseek-v4.1-flash-free"),
+            family_key("deepseek-v4-1-flash-1017-non-reasoning")
+        );
+        assert_eq!(
+            family_key("nemotron-3-nano-omni-30b-a3b-reasoning"),
+            family_key("nemotron-3-nano-omni-30b-a3b")
+        );
     }
 
     #[test]

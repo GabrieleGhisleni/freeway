@@ -47,7 +47,7 @@ tunnel:  ## Cloudflare tunnel drops in the last 24 hours
 	@ssh $(HOST) 'journalctl -u cloudflared --since "$(SINCE)" --no-pager | grep -E "Connection terminated|Unable|failed to" | cut -c1-30,70-190 | tail -20; echo "total: $$(journalctl -u cloudflared --since "$(SINCE)" --no-pager | grep -c "Connection terminated")"'
 
 net:  ## Wi-Fi/DHCP drops on the Pi in the last 24 hours
-	@ssh $(HOST) 'journalctl -u NetworkManager --since "$(SINCE)" --no-pager | grep -E "wlan0.*(disconnected|deauth|connected)" | grep -E "-> (disconnected|completed)" | cut -c1-140 | tail -20'
+	@ssh $(HOST) 'journalctl -u NetworkManager --since "$(SINCE)" --no-pager | grep -E "wlan0.*(disconnected|deauth|connected)" | grep -E -e "-> (disconnected|completed)" | cut -c1-140 | tail -20'
 
 models:  ## per-provider / per-model success and failure report (from /admin/info)
 	@ssh $(HOST) '$(ADMIN_CURL) http://127.0.0.1:4100/admin/info' | python3 -I deploy/analyze.py

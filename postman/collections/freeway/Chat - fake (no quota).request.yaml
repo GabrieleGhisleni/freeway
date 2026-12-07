@@ -1,5 +1,5 @@
 $kind: http-request
-description: "Risposta inventata in locale: non consuma quote dei provider."
+description: "Risposta inventata in locale. Vale il limite di richieste per token del router."
 url: "{{baseUrl}}/v1/chat/completions"
 method: POST
 headers:

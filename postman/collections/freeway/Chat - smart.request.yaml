@@ -1,5 +1,5 @@
 $kind: http-request
-description: "Tier smart. Guarda gli header x-router-model e x-router-provider nella risposta. Header opzionali: x-router-fallback (auto|none|tier), x-router-session."
+description: "Tier smart. Guarda gli header x-router-model e x-router-provider nella risposta. Opzionali x-router-fallback (auto|none|tier) e x-router-session. Budget predefinito di 90 secondi, body fino a 8 MiB e 30 richieste/minuto per token condivise con la Decision API."
 url: "{{baseUrl}}/v1/chat/completions"
 method: POST
 headers:

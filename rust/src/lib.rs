@@ -8,6 +8,6 @@ pub mod http;
 pub mod normalize;
 pub mod router;
 pub mod scores;
+pub mod storage;
 pub mod systemone;
 pub mod util;
-pub mod storage;

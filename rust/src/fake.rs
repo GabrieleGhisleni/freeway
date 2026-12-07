@@ -28,11 +28,18 @@ const SENTENCES: &[&str] = &[
 
 /// Small stable hash (FNV-1a) so the same prompt always gives the same text.
 fn hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    s.bytes()
+        .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 fn last_user_text(body: &Value) -> String {
-    let content = body["messages"].as_array().into_iter().flatten().rev().find(|m| m["role"] == "user").map(|m| &m["content"]);
+    let content = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .map(|m| &m["content"]);
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" "),
@@ -41,7 +48,10 @@ fn last_user_text(body: &Value) -> String {
 }
 
 fn token_limit(body: &Value) -> Option<usize> {
-    ["max_completion_tokens", "max_tokens"].iter().find_map(|k| body[*k].as_u64()).map(|n| n as usize)
+    ["max_completion_tokens", "max_tokens"]
+        .iter()
+        .find_map(|k| body[*k].as_u64())
+        .map(|n| n as usize)
 }
 
 /// Rough token count: about four characters each.
@@ -61,7 +71,9 @@ pub fn answer(body: &Value) -> Answer {
     let prompt = last_user_text(body);
     let h = hash(&prompt);
     let count = 2 + (h % 3) as usize;
-    let sentences: Vec<&str> = (0..count).map(|i| SENTENCES[((h >> (8 * i)) as usize + i) % SENTENCES.len()]).collect();
+    let sentences: Vec<&str> = (0..count)
+        .map(|i| SENTENCES[((h >> (8 * i)) as usize + i) % SENTENCES.len()])
+        .collect();
     let mut words: Vec<String> = sentences.join(" ").split_whitespace().map(str::to_string).collect();
     // One word is about 1.3 tokens: stay under the limit the caller asked for.
     let truncated = token_limit(body).is_some_and(|limit| {
@@ -168,7 +180,10 @@ mod tests {
     fn same_prompt_same_answer_different_prompt_usually_different() {
         let a = answer(&req("ciao"));
         assert_eq!(a.words, answer(&req("ciao")).words);
-        let texts: std::collections::HashSet<String> = ["a", "b", "c", "d", "e", "f"].iter().map(|p| answer(&req(p)).words.join(" ")).collect();
+        let texts: std::collections::HashSet<String> = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .map(|p| answer(&req(p)).words.join(" "))
+            .collect();
         assert!(texts.len() > 1);
     }
 
@@ -189,6 +204,9 @@ mod tests {
         assert_eq!(c["object"], "chat.completion");
         assert_eq!(c["system_fingerprint"], "fake");
         let usage = &c["usage"];
-        assert_eq!(usage["total_tokens"].as_u64(), Some(usage["prompt_tokens"].as_u64().unwrap() + usage["completion_tokens"].as_u64().unwrap()));
+        assert_eq!(
+            usage["total_tokens"].as_u64(),
+            Some(usage["prompt_tokens"].as_u64().unwrap() + usage["completion_tokens"].as_u64().unwrap())
+        );
     }
 }

@@ -22,6 +22,7 @@ deploy/env.sh edit         # apre il .env remoto nell'editor
 ```
 
 Un token per app: per togliere l'accesso a un'app lo cancelli con `edit` e il servizio si riavvia.
+Se `.env` o `ROUTER_NAMED_TOKENS` non sono validi, freeway termina con codice 78 e systemd attende la correzione della configurazione. `env.sh` interroga `/health` dopo il riavvio e segnala se il servizio non torna pronto.
 
 ## Prima installazione
 
@@ -33,7 +34,7 @@ nano ~/freeway/.env        # modello: .env.example (chiavi dei provider e ROUTER
 chmod 600 ~/freeway/.env
 ```
 
-Poi copia [deploy/freeway-rust.service](../deploy/freeway-rust.service) in `/etc/systemd/system/freeway.service` correggendo `User` e i percorsi (`/home/pi/freeway` → la tua home), e abilitalo:
+Poi copia [deploy/freeway-rust.service](../deploy/freeway-rust.service) in `/etc/systemd/system/freeway.service` e abilitalo. L'unità usa `ggabry` e `/home/ggabry/freeway`, come il Pi di produzione. Adatta l'utente e i percorsi se installi il servizio altrove.
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable freeway
@@ -48,7 +49,7 @@ deploy/deploy.sh
 Compila, carica binario e `config.yaml` e avvia il servizio. Prova in locale sul Pi:
 
 ```bash
-curl -H "Authorization: Bearer <token>" http://127.0.0.1:4100/health
+curl -i http://127.0.0.1:4100/health
 ```
 
 **3. Sul Pi: Cloudflare Tunnel.**
@@ -81,16 +82,17 @@ sudo cloudflared service install
 **4. Prova da fuori.**
 
 ```bash
-curl -i https://freeway.tuodominio.com/health                                  # 401
-curl -i -H "Authorization: Bearer $TOKEN" https://freeway.tuodominio.com/health   # 200
+curl -i https://freeway.tuodominio.com/health
 ```
+
+Il server inizia ad ascoltare mentre carica il catalogo. `/health` risponde 503 con `status: "starting"` durante l'inizializzazione e 200 con `status: "ok"` appena è disponibile almeno un modello. La risposta indica il numero di modelli caricati. Le sonde NVIDIA continuano in background.
 
 Il dominio in uso è `freeway.gabrieleghisleni.dev` e il tunnel si chiama `freeway`. Come chiamare il servizio: [uso.md](uso.md).
 
 ## Aggiornamento automatico (release + timer sul Pi)
 
-A ogni push su `main` che tocca `rust/`, `config.yaml` o la build, [release.yml](../.github/workflows/release.yml) esegue i test, compila per aarch64 e pubblica una release GitHub (`freeway-aarch64.tar.gz` + `.sha256`; si tengono le ultime 5). Non servono segreti né accessi al Pi.
-Sul Pi, `freeway-update.timer` lancia ogni 2 minuti [pi-update.sh](../deploy/pi-update.sh): una richiesta HEAD a github.com per sapere l'ultima release; se è nuova la scarica in una cartella temporanea, controlla lo sha256, sostituisce `freeway` e `config.yaml`, riavvia e prova `/health`. Se non risponde entro 120 s rimette i file precedenti e non riprova quella release (`~/freeway/RELEASE_FAILED`). Un solo aggiornamento alla volta (`flock`), priorità bassa, nessun riavvio se la versione non cambia. `.env` e `data/` non si toccano.
+A ogni push su `main` che tocca `rust/`, `config.yaml` o la build, [release.yml](../.github/workflows/release.yml) controlla la formattazione, esegue Clippy e i test, compila per aarch64 e pubblica una release GitHub (`freeway-aarch64.tar.gz` + `.sha256`, si tengono le ultime 5). Non servono segreti né accessi al Pi.
+Sul Pi, `freeway-update.timer` lancia ogni 10 minuti [pi-update.sh](../deploy/pi-update.sh). Lo script invia una richiesta HEAD a github.com per sapere l'ultima release. Se è nuova la scarica in una cartella temporanea, controlla lo sha256, sostituisce `freeway` e `config.yaml`, riavvia e prova `/health`. Se il servizio non è pronto entro 120 s rimette i file precedenti e non riprova quella release (`~/freeway/RELEASE_FAILED`). Un solo aggiornamento alla volta (`flock`), priorità bassa, nessun riavvio se la versione non cambia. `.env` e `data/` non si toccano.
 
 Installazione, una volta sola (dal PC):
 
@@ -109,6 +111,8 @@ deploy/deploy.sh
 ```
 
 Esegue `cargo test`, compila per aarch64, carica binario e `config.yaml`, riavvia e controlla che risponda. Prima di partire rifiuta se non sei su `main` o se ci sono modifiche non committate, così sul Pi finisce solo codice che è nel repo.
+
+Il watchdog considera i 503 JSON di `/health` un segnale che il processo risponde. Aggiorna la copia installata di [freeway-watchdog.sh](../deploy/freeway-watchdog.sh) sul Pi prima di installare una release con questo endpoint.
 
 | Opzione | Effetto |
 |---|---|

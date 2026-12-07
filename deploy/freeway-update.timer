@@ -1,9 +1,9 @@
 [Unit]
-Description=Check for a new freeway release every 2 minutes
+Description=Check for a new freeway release every 10 minutes
 
 [Timer]
-OnBootSec=2min
-OnUnitInactiveSec=2min
+OnBootSec=10min
+OnUnitInactiveSec=10min
 RandomizedDelaySec=15
 
 [Install]

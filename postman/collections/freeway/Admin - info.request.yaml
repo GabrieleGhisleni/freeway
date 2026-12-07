@@ -1,5 +1,5 @@
 $kind: http-request
-description: "Solo da dentro il Pi: dal tunnel pubblico /admin/* risponde 404. Apri un tunnel (ssh -L 4100:127.0.0.1:4100 rpi) e usa adminUrl=http://127.0.0.1:4100. Pause attive (chi, perché, fino a quando), riuscite/fallite per modello e per provider, errori per tipo. I dati sono salvati in data/health.json."
+description: "Solo da dentro il Pi: dal tunnel pubblico /admin/* risponde 404. Apri un tunnel (ssh -L 4100:127.0.0.1:4100 rpi) e usa adminUrl=http://127.0.0.1:4100. Pause attive e statistiche delle ultime 24 ore (window_seconds: 86400), inclusi i fallimenti per tipo e il tipo dell'ultimo fallimento (last_failure_kind)."
 url: "{{adminUrl}}/admin/info"
 method: GET
 auth:

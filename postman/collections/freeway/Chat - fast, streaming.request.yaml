@@ -1,5 +1,5 @@
 $kind: http-request
-description: Tier fast, risposta in streaming, ragionamento spento con reasoning_effort none.
+description: "Tier fast in streaming, con reasoning_effort none. Alla scadenza complessiva freeway invia request_timeout come evento SSE e chiude il flusso."
 url: "{{baseUrl}}/v1/chat/completions"
 method: POST
 headers:

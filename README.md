@@ -146,7 +146,7 @@ Per metterli nei tier dai un voto in `models:` (stessa scala). I voti in `config
 
 | Errore | Cosa fa il router |
 |---|---|
-| 429 (limite) | pausa dell'endpoint: usa `Retry-After`, altrimenti 60 s raddoppiando fino a 15 min. Dopo due 429 di modelli diversi dello stesso provider, pausa **dell'intero provider** |
+| 429 (limite) | pausa dell'endpoint: usa l'attesa indicata dal provider, inclusi `Retry-After` e `retryDelay` di Google. In assenza di un'indicazione parte da 60 s e raddoppia fino a 15 min. Dopo due 429 di modelli diversi dello stesso provider viene messo in pausa l'intero provider. |
 | 401 (chiave) | pausa di tutto il provider per 10 min |
 | 402 / 403 / 404 | pausa di quel modello per 30 min (es. «non disponibile nel tuo paese») |
 | 5xx, timeout, risposte vuote | backoff da 20 s fino a 10 min |
@@ -154,7 +154,7 @@ Per metterli nei tier dai un voto in `models:` (stessa scala). I voti in `config
 
 Anche errori nascosti in una risposta 200 vengono riconosciuti. In streaming il router aspetta il primo chunk valido prima di impegnarsi;
 dopo il primo byte non può più cambiare provider. Si provano al massimo 8 endpoint per richiesta.
-Le pause sono **in memoria**: se riavvii il server le dimentica.
+Le pause e i contatori delle ultime 24 ore sono salvati in `data/health.json` da un thread dedicato.
 Il buffer prima del primo evento streaming è limitato a 1 MiB: se il provider supera il limite,
 il router prova il successivo. Anche il parser dei consumi limita ogni riga a 1 MiB.
 La cache delle sessioni contiene al massimo 5000 elementi; quando è piena elimina le sessioni scadute

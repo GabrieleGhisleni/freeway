@@ -14,7 +14,18 @@ set -euo pipefail
 HOST="${DEPLOY_HOST:-rpi}"
 DIR="${DEPLOY_DIR:-freeway}"
 ENVFILE="$DIR/.env"
-restart() { ssh "$HOST" "sudo systemctl restart freeway && sleep 2 && systemctl is-active freeway"; }
+restart() {
+  ssh "$HOST" 'sudo -n systemctl restart freeway || exit
+    deadline=$(($(date +%s) + 90))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      code=$(curl -s -m 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:4100/health || true)
+      case "$code" in 200|401) echo "freeway up (HTTP $code)"; exit 0;; esac
+      if systemctl is-failed --quiet freeway; then break; fi
+      sleep 1
+    done
+    echo "freeway did not become ready; see: journalctl -u freeway -n 30" >&2
+    exit 1'
+}
 
 case "${1:-}" in
   keys)

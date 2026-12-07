@@ -1,7 +1,7 @@
 """Summarize `GET /admin/info` (JSON on stdin): which providers and models fail, and why.
 
-Counters in /admin/info are cumulative since the health file was created, so every row
-also shows how long ago the last failure and the last success were.
+Counters in /admin/info cover the last 24 hours. Every row also shows how long ago
+the last failure and the last success were.
 Run it with `make models`.
 """
 import json
@@ -18,27 +18,32 @@ def ago(ts, now):
 
 
 def verdict(m):
-    kinds = m["failures_by_kind"]
-    if m["ok"] == 0 and kinds.get("bad_request"):
-        return "BROKEN: always rejected (request/config problem)"
-    if m["ok"] == 0 and kinds.get("rate_limit"):
-        return "QUOTA: free tier exhausted"
-    if m["ok"] == 0:
-        return "never worked"
-    if kinds.get("server", 0) > kinds.get("rate_limit", 0) and m["success_rate"] < 0.9:
-        return "flaky upstream (5xx/timeouts)"
-    if m["success_rate"] < 0.9:
-        return "rate-limited"
-    return "ok"
+    last_kind = m.get("last_failure_kind")
+    if not last_kind:
+        # Older servers only report aggregate kinds.
+        kinds = [kind for kind, count in m["failures_by_kind"].items() if count]
+        if len(kinds) != 1:
+            return "mixed failures" if kinds else "failure type unavailable"
+        last_kind = kinds[0]
+    return {
+        "bad_request": "request rejected",
+        "rate_limit": "rate-limited (429)",
+        "server": "upstream error (5xx, timeout or invalid reply)",
+        "auth": "provider key rejected",
+        "unavailable": "endpoint unavailable",
+    }.get(last_kind, "failure type unavailable")
 
 
 def main():
     d = json.load(sys.stdin)
     now = d.get("now", time.time())
 
-    print("PROVIDERS")
-    for p, v in sorted(d["providers"].items(), key=lambda kv: kv[1]["success_rate"]):
-        print(f"  {p:11} ok={v['ok']:4} failed={v['failed']:4} success={v['success_rate']:.0%}")
+    window = d.get("window_seconds")
+    print(f"PROVIDERS (last {window / 3600:g}h)" if window else "PROVIDERS (legacy cumulative)")
+    for p, v in sorted(d["providers"].items(), key=lambda kv: (kv[1]["success_rate"] is None, kv[1]["success_rate"])):
+        rate = v["success_rate"]
+        success = f"{rate:.0%}" if rate is not None else "n/a"
+        print(f"  {p:11} ok={v['ok']:4} failed={v['failed']:4} success={success}")
 
     kinds = defaultdict(Counter)
     for m in d["models"]:
