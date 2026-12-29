@@ -84,6 +84,7 @@ async fn fake_models(State(f): State<Arc<Fake>>, Path(host): Path<String>) -> Js
 }
 
 async fn fake_chat(State(f): State<Arc<Fake>>, Path(host): Path<String>, Json(body): Json<Value>) -> Response {
+    assert!(body.get("preferred_provider").is_none());
     let model = body["model"].as_str().unwrap_or("").to_string();
     f.calls.lock().unwrap().push((host.clone(), model.clone()));
     f.efforts.lock().unwrap().push(body["reasoning_effort"].as_str().map(String::from));
@@ -1274,4 +1275,19 @@ async fn oversized_stream_preamble_falls_back() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers["x-router-provider"], "b");
     assert_eq!(h.fake.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn provider_preference_respects_tiers_and_request_overrides_config() {
+    let fake = Fake::new(&[("a", &["big-500b"]), ("b", &["mid-70b", "small-1b"])]);
+    let models = format!("{DEFAULT_MODELS}  mid-70b: {{ score: 85 }}\n");
+    let h = start_with_config(fake, &models, &["secret"], "preferred_provider: b").await;
+    assert_eq!(h.chat("smart").await.header("x-router-model"), "mid-70b");
+    let body = json!({"model":"smart-no-reason","preferred_provider":"a","messages":[]});
+    assert_eq!(h.chat_with(body, &[]).await.header("x-router-model"), "big-500b");
+    let bad = json!({"model":"smart","preferred_provider":true,"messages":[]});
+    assert_eq!(h.chat_with(bad, &[]).await.status, 400);
+    let fake = Fake::new(&[("a", &["big-500b"]), ("b", &["small-1b"])]);
+    let h = start_with_config(fake, DEFAULT_MODELS, &["secret"], "preferred_provider: b").await;
+    assert_eq!(h.chat("smart").await.header("x-router-model"), "big-500b");
 }

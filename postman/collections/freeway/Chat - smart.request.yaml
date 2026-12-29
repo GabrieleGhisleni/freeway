@@ -6,7 +6,7 @@ headers:
   Content-Type: application/json
 body:
   type: json
-  content: '{"model":"smart","messages":[{"role":"user","content":"Spiegami in due frasi cos è un router di LLM."}]}'
+  content: '{"model":"smart","preferred_provider":"openrouter","messages":[{"role":"user","content":"Spiegami in due frasi cos è un router di LLM."}]}'
 auth:
   type: bearer
   credentials:

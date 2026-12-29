@@ -207,6 +207,7 @@ pub struct Settings {
     pub max_attempts: usize,
     #[serde(default = "d_session")]
     pub session_ttl_minutes: f64,
+    pub preferred_provider: Option<String>,
     #[serde(default = "d_scores")]
     pub scores: Option<ScoresConfig>,
     /// Cooldowns and counters survive restarts here; null = memory only.

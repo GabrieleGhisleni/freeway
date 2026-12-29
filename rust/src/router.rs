@@ -404,9 +404,18 @@ impl Router {
         needs_tools: bool,
         needs_vision: bool,
     ) -> Result<Plan, String> {
-        self.plan_with_context(requested, fallback, session, needs_tools, needs_vision, 0)
+        self.plan_with_context(
+            requested,
+            fallback,
+            session,
+            needs_tools,
+            needs_vision,
+            0,
+            self.settings.preferred_provider.as_deref(),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn plan_with_context(
         &self,
         requested: &str,
@@ -415,6 +424,7 @@ impl Router {
         needs_tools: bool,
         needs_vision: bool,
         estimated_tokens: u64,
+        preferred: Option<&str>,
     ) -> Result<Plan, String> {
         let mut pairs: Vec<(Arc<Model>, Arc<Endpoint>)> = Vec::new();
         if self.settings.tier(requested).is_some() {
@@ -429,6 +439,12 @@ impl Router {
             for m in models {
                 for e in &m.endpoints {
                     pairs.push((m.clone(), e.clone()));
+                }
+            }
+            // Stable within each tier. Keep the session model ahead of other models.
+            if let Some(provider) = preferred {
+                for group in pairs.chunk_by_mut(|(a, _), (b, _)| a.tier == b.tier) {
+                    group.sort_by_key(|(m, e)| (Some(&m.name) != sticky.as_ref(), e.provider != provider));
                 }
             }
         } else {
@@ -677,9 +693,23 @@ impl Router {
         }
         let stream = truthy(body.get("stream"));
         let (needs_tools, needs_vision) = needs(&body);
+        let preference = body.as_object_mut().and_then(|b| b.remove("preferred_provider"));
+        let preferred = preference
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .or(self.settings.preferred_provider.as_deref());
         let estimated_tokens = estimated_context_tokens(&body);
         let plan = self
-            .plan_with_context(&requested, fallback, session, needs_tools, needs_vision, estimated_tokens)
+            .plan_with_context(
+                &requested,
+                fallback,
+                session,
+                needs_tools,
+                needs_vision,
+                estimated_tokens,
+                preferred,
+            )
             .map_err(CompleteError::UnknownModel)?;
         if plan.candidates.is_empty()
             && plan.skipped == 0

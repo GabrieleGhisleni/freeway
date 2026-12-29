@@ -122,3 +122,9 @@ Con i provider disattivati o privi di chiavi, il servizio risponde 200 con `mode
 
 Le pause e i contatori delle ultime 24 ore, aggregati al minuto, sono salvati in `data/health.json` (`health_file` in `config.yaml`, `null` = solo memoria). Al primo avvio con un file precedente vengono mantenute le pause ancora attive e la finestra dei nuovi contatori parte da zero.
 Il salvataggio avviene in background con sostituzione atomica del file e viene completato allo spegnimento regolare.
+
+## Preferire un provider
+
+In chat e nella Decision API puoi aggiungere `"preferred_provider": "openrouter"` al JSON. Con un tier o una variante, Freeway prova prima gli endpoint di quel provider nel tier corrente, in ordine di punteggio. Poi prova gli altri provider dello stesso tier prima di scendere al successivo. Il modello della sessione mantiene la precedenza. Le richieste per modello o endpoint preciso restano invariate.
+
+Puoi impostare `preferred_provider: openrouter` in config.yaml come valore predefinito. Il campo nella richiesta prevale. Se il provider è sconosciuto o indisponibile, resta l'ordine normale. Il campo deve essere una stringa non vuota.

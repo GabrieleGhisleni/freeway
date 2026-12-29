@@ -167,7 +167,19 @@ fn parse_body(raw: Result<Bytes, BytesRejection>) -> Result<Value, (StatusCode, 
         StatusCode::PAYLOAD_TOO_LARGE => (StatusCode::PAYLOAD_TOO_LARGE, "request body exceeds 8 MiB", "request_too_large"),
         status => (status, "could not read request body", "invalid_request_error"),
     })?;
-    serde_json::from_slice(&raw).map_err(|_| (StatusCode::BAD_REQUEST, "body is not valid JSON", "invalid_request_error"))
+    let body: Value =
+        serde_json::from_slice(&raw).map_err(|_| (StatusCode::BAD_REQUEST, "body is not valid JSON", "invalid_request_error"))?;
+    if body
+        .get("preferred_provider")
+        .is_some_and(|p| p.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "preferred_provider must be a non-empty string",
+            "invalid_request_error",
+        ));
+    }
+    Ok(body)
 }
 
 fn deadline_response() -> Response {
@@ -589,7 +601,7 @@ async fn systemone(
     let messages = systemone::build_messages(&request);
     let mut last_problem = String::new();
     for _ in 0..DECISION_TRIES {
-        let chat_body = json!({ "model": request.model, "messages": messages, "temperature": 0, "stream": false });
+        let chat_body = json!({ "preferred_provider": body["preferred_provider"], "model": request.model, "messages": messages, "temperature": 0, "stream": false });
         let ticket = st.writer.reserve().await;
         let success = match st.router.complete(chat_body, &fallback, session.as_deref(), deadline).await {
             Ok(s) => s,
