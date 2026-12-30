@@ -412,6 +412,7 @@ impl Router {
             needs_vision,
             0,
             self.settings.preferred_provider.as_deref(),
+            self.settings.fixed_provider.as_deref(),
         )
     }
 
@@ -425,6 +426,7 @@ impl Router {
         needs_vision: bool,
         estimated_tokens: u64,
         preferred: Option<&str>,
+        fixed: Option<&str>,
     ) -> Result<Plan, String> {
         let mut pairs: Vec<(Arc<Model>, Arc<Endpoint>)> = Vec::new();
         if self.settings.tier(requested).is_some() {
@@ -482,6 +484,9 @@ impl Router {
 
         let mut plan = Plan::default();
         for (model, ep) in pairs {
+            if fixed.is_some_and(|provider| ep.provider != provider) {
+                continue;
+            }
             if (needs_tools && ep.tools == Some(false)) || (needs_vision && ep.vision == Some(false)) {
                 continue;
             }
@@ -693,6 +698,12 @@ impl Router {
         }
         let stream = truthy(body.get("stream"));
         let (needs_tools, needs_vision) = needs(&body);
+        let constraint = body.as_object_mut().and_then(|b| b.remove("fixed_provider"));
+        let fixed = constraint
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .or(self.settings.fixed_provider.as_deref());
         let preference = body.as_object_mut().and_then(|b| b.remove("preferred_provider"));
         let preferred = preference
             .as_ref()
@@ -709,6 +720,7 @@ impl Router {
                 needs_vision,
                 estimated_tokens,
                 preferred,
+                fixed,
             )
             .map_err(CompleteError::UnknownModel)?;
         if plan.candidates.is_empty()

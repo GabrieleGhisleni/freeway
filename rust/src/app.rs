@@ -169,15 +169,13 @@ fn parse_body(raw: Result<Bytes, BytesRejection>) -> Result<Value, (StatusCode, 
     })?;
     let body: Value =
         serde_json::from_slice(&raw).map_err(|_| (StatusCode::BAD_REQUEST, "body is not valid JSON", "invalid_request_error"))?;
-    if body
-        .get("preferred_provider")
-        .is_some_and(|p| p.as_str().is_none_or(|s| s.trim().is_empty()))
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "preferred_provider must be a non-empty string",
-            "invalid_request_error",
-        ));
+    for (field, message) in [
+        ("preferred_provider", "preferred_provider must be a non-empty string"),
+        ("fixed_provider", "fixed_provider must be a non-empty string"),
+    ] {
+        if body.get(field).is_some_and(|p| p.as_str().is_none_or(|s| s.trim().is_empty())) {
+            return Err((StatusCode::BAD_REQUEST, message, "invalid_request_error"));
+        }
     }
     Ok(body)
 }
@@ -601,7 +599,10 @@ async fn systemone(
     let messages = systemone::build_messages(&request);
     let mut last_problem = String::new();
     for _ in 0..DECISION_TRIES {
-        let chat_body = json!({ "preferred_provider": body["preferred_provider"], "model": request.model, "messages": messages, "temperature": 0, "stream": false });
+        let chat_body = json!({
+            "fixed_provider": body["fixed_provider"],
+            "preferred_provider": body["preferred_provider"],
+            "model": request.model, "messages": messages, "temperature": 0, "stream": false });
         let ticket = st.writer.reserve().await;
         let success = match st.router.complete(chat_body, &fallback, session.as_deref(), deadline).await {
             Ok(s) => s,

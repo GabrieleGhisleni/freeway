@@ -1,5 +1,5 @@
 $kind: http-request
-description: "Domande tipizzate (noul, choice, score) su uno state. Alias /api/alpha/decisions. Budget predefinito di 90 secondi per tutti i tentativi, body fino a 8 MiB e 30 richieste/minuto per token condivise con la chat."
+description: "Per usare un solo provider aggiungi fixed_provider al JSON (esempio openrouter). Ha precedenza su preferred_provider. Domande tipizzate (noul, choice, score) su uno state. Alias /api/alpha/decisions. Budget predefinito di 90 secondi per tutti i tentativi, body fino a 8 MiB e 30 richieste/minuto per token condivise con la chat."
 url: "{{baseUrl}}/v1/systemone"
 method: POST
 headers:

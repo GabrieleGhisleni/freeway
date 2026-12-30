@@ -85,6 +85,7 @@ async fn fake_models(State(f): State<Arc<Fake>>, Path(host): Path<String>) -> Js
 
 async fn fake_chat(State(f): State<Arc<Fake>>, Path(host): Path<String>, Json(body): Json<Value>) -> Response {
     assert!(body.get("preferred_provider").is_none());
+    assert!(body.get("fixed_provider").is_none());
     let model = body["model"].as_str().unwrap_or("").to_string();
     f.calls.lock().unwrap().push((host.clone(), model.clone()));
     f.efforts.lock().unwrap().push(body["reasoning_effort"].as_str().map(String::from));
@@ -1290,4 +1291,26 @@ async fn provider_preference_respects_tiers_and_request_overrides_config() {
     let fake = Fake::new(&[("a", &["big-500b"]), ("b", &["small-1b"])]);
     let h = start_with_config(fake, DEFAULT_MODELS, &["secret"], "preferred_provider: b").await;
     assert_eq!(h.chat("smart").await.header("x-router-model"), "big-500b");
+}
+
+#[tokio::test]
+async fn fixed_provider_limits_all_attempts() {
+    let fake = Fake::new(&[("a", &["big-500b"]), ("b", &["small-1b"])]);
+    let h = start_with_config(fake, DEFAULT_MODELS, &["secret"], "fixed_provider: b").await;
+    assert_eq!(h.chat("smart").await.header("x-router-provider"), "b");
+    let body = json!({"model":"smart","preferred_provider":"b","fixed_provider":"a","messages":[]});
+    assert_eq!(h.chat_with(body, &[]).await.header("x-router-provider"), "a");
+    assert_eq!(h.chat("big-500b").await.status, 503);
+    let mut decision = decision_request("smart");
+    decision["fixed_provider"] = json!("unknown");
+    assert_eq!(h.post_json("/v1/systemone", decision).await.status, 503);
+    for (provider, status) in [("unknown", 503), (" ", 400)] {
+        let body = json!({"model":"smart","fixed_provider":provider,"messages":[]});
+        assert_eq!(h.chat_with(body, &[]).await.status, status);
+    }
+    let fake = Fake::new(&[("a", &["big-500b"]), ("b", &["small-1b"])]).on("a", "big-500b", limited("30"));
+    let h = start(fake, DEFAULT_MODELS, &["secret"]).await;
+    let body = json!({"model":"smart","fixed_provider":"a","messages":[]});
+    assert_ne!(h.chat_with(body, &[]).await.status, 200);
+    assert_eq!(h.fake.calls(), vec![("a".into(), "big-500b".into())]);
 }

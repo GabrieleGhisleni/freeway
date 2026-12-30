@@ -128,3 +128,9 @@ Il salvataggio avviene in background con sostituzione atomica del file e viene c
 In chat e nella Decision API puoi aggiungere `"preferred_provider": "openrouter"` al JSON. Con un tier o una variante, Freeway prova prima gli endpoint di quel provider nel tier corrente, in ordine di punteggio. Poi prova gli altri provider dello stesso tier prima di scendere al successivo. Il modello della sessione mantiene la precedenza. Le richieste per modello o endpoint preciso restano invariate.
 
 Puoi impostare `preferred_provider: openrouter` in config.yaml come valore predefinito. Il campo nella richiesta prevale. Se il provider è sconosciuto o indisponibile, resta l'ordine normale. Il campo deve essere una stringa non vuota.
+
+## Usare un solo provider
+
+In chat e nella Decision API aggiungi `"fixed_provider": "openrouter"` al JSON. Freeway può cambiare modello o tier secondo le regole di fallback, ma usa solo quel provider, anche con una sessione attiva. Il vincolo vale anche per modelli ed endpoint indicati per nome. Se nessun endpoint corrisponde, ricevi 503.
+
+Puoi impostare `fixed_provider: openrouter` in `config.yaml`. Il valore nella richiesta sostituisce quello configurato e ha precedenza su `preferred_provider`. Usa il nome esatto del provider. Una stringa vuota o un valore di altro tipo nella richiesta produce 400.
